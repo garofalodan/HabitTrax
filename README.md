@@ -5,7 +5,7 @@ A single-file, mobile-first habit tracker with a dark, colorful UI, email + pass
 ## Features
 
 - **Daily Log**: check off habits for any date. Every habit shows its type under the name (Daily, Weekly, Monthly, and so on). A date navigator is docked above the tab bar.
-- **Trends**: a list of habits with lifetime completion %. Tap a habit for its detail page:
+- **Trends**: a list of active habits with lifetime completion %. Tap a habit for its detail page:
   - the habit's type, shown under its name
   - an always-visible "this week / this month" status card
   - a box tracker (contribution-graph style) and a monthly calendar that agree with each other
@@ -20,6 +20,11 @@ A single-file, mobile-first habit tracker with a dark, colorful UI, email + pass
     - Monthly: Any Day, X Days a Month (any days), or Specific Days (real calendar dates, such as the 1st and 15th)
   - **Start Date**: when trend calculations begin for that habit. Editable any time.
   - **Exceptions**: dates you don't need to log a habit, such as vacation or illness. Add a whole range (From/To) in one action. Exceptions are excluded from trends and streaks without affecting the Daily Log, and you can still check the habit off on those days.
+  - **End Date** (optional): the last day a habit counts. The habit moves to Archive the next day. **Archive Now** in the habit editor ends it today and archives it right away.
+- **Archive** (Habits tab → Archive): opens to Archive Trends, with stats and a calendar for archived habits, all together or one at a time.
+  - Stats stop at the End Date.
+  - A final week or month cut short by the End Date counts if the goal was met, and is left out if it wasn't.
+  - **Restore Habit** clears the End Date. The days in between don't count as missed.
 - **Calendar-aligned trends**: weekly and monthly targets reset on real calendar boundaries (every Monday, every 1st of the month), not a rolling window. The historical % reflects only fully completed periods, and the "this week/month" card always shows current progress.
 - **Weeks start on Monday** throughout.
 - **Sign-in**: email + password, with a one-time email code for first-time sign-in and forgotten passwords. "Stay logged in" is on by default. The last-used email is remembered on each device.
@@ -126,6 +131,8 @@ alter table pending_invites enable row level security;
 ```
 
 The `holidays` column is where Exception dates are stored. The name is kept for compatibility, so existing data keeps working. Don't rename it unless you also change `index.html`.
+
+End dates and archive details are stored inside each habit's `frequency` value (`endDate`, `archived`, `pauses`), so they need no extra columns.
 
 ### 3. Create the admin user (do this before disabling signups)
 
