@@ -363,6 +363,30 @@
   }
   .weekly-mode-opt.selected{ background:var(--accent-soft); border-color:var(--accent); color:var(--accent); font-weight:500; }
 
+  .habits-view-seg{ margin-bottom:16px; }
+  .enddate-row{ display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+  .enddate-row input[type=date]{ flex:1; min-width:0; margin-bottom:0; min-height:44px; }
+  .enddate-clear, .outline-btn{
+    padding:11px 14px; border-radius:10px; border:1.5px solid var(--line); background:var(--bg); color:var(--ink);
+    font-family:var(--font-body); font-size:13px; font-weight:500; cursor:pointer;
+  }
+  .enddate-clear{ flex-shrink:0; }
+  .field-error{ font-size:12px; color:var(--rust); margin:0 0 8px; display:none; }
+  .field-error.show{ display:block; }
+  #modal-archive-now{ width:100%; }
+  .archive-picker{ display:flex; gap:8px; overflow-x:auto; margin:0 -16px 16px; padding:0 16px 2px; -webkit-overflow-scrolling:touch; }
+  .archive-chip{
+    display:flex; align-items:center; gap:6px; flex-shrink:0; padding:9px 13px; border-radius:20px;
+    border:1.5px solid var(--line); background:var(--paper); color:var(--ink-soft);
+    font-family:var(--font-body); font-size:13px; cursor:pointer; white-space:nowrap;
+  }
+  .archive-chip.selected{ border-color:var(--accent); background:var(--accent-soft); color:var(--ink); }
+  .archive-dates{ font-family:var(--font-mono); font-size:12px; color:var(--ink-soft); margin:-4px 0 14px; }
+  .archive-actions{ display:flex; gap:10px; margin-top:18px; }
+  .archive-actions button{ flex:1; }
+  .cal-dots{ display:flex; flex-wrap:wrap; justify-content:center; gap:2px; min-height:5px; max-width:30px; }
+  .cal-dots span{ width:5px; height:5px; border-radius:50%; }
+
   .freq-error{ font-size:12px; color:var(--rust); margin-top:8px; display:none; }
   .freq-error.show{ display:block; }
 
@@ -484,6 +508,7 @@
   }
   .toast.show{ display:flex; }
   .toast-msg{ font-size:13px; line-height:1.4; }
+  .toast.info .toast-retry{ display:none; }
   .toast-retry{ font-family:var(--font-mono); font-size:11px; color:var(--accent); text-transform:uppercase; letter-spacing:0.05em; }
 </style>
 </head>
@@ -599,6 +624,14 @@
       <label>Start Date</label>
       <input type="date" id="habit-startdate-input" />
       <p class="field-hint">Trends and lifetime % are calculated from this date, not the Daily Log.</p>
+      <label>End Date (optional)</label>
+      <div class="enddate-row">
+        <input type="date" id="habit-enddate-input" aria-label="End date" />
+        <button type="button" class="enddate-clear" id="habit-enddate-clear">Clear</button>
+      </div>
+      <div class="field-error" id="enddate-error">End Date can't be before the Start Date.</div>
+      <p class="field-hint">The last day this habit counts. It moves to Archive the next day. Leave blank to keep it going.</p>
+      <button type="button" class="outline-btn" id="modal-archive-now">Archive Now</button>
       <label>Exceptions</label>
       <p class="field-hint">Dates you don't need to log this habit (vacation, illness, etc.) — excluded from trends and streaks, but you can still check it off if you want to.</p>
       <div class="holiday-add-row">
@@ -779,7 +812,8 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     selectedWeeklyMode: 'open', selectedWeekDays: [], selectedWeeklyCount: 3, selectedHolidays: [],
     selectedMonthlyMode: 'open', selectedMonthlyCount: 10, selectedMonthDays: [],
     selectedLogDate: null,
-    trendsView: 'list', trendsHabitId: null, trendsMonth: null
+    trendsView: 'list', trendsHabitId: null, trendsMonth: null,
+    habitsView: 'active', archiveHabitId: null, archiveMonth: null
   };
 
   function pad(n){ return n < 10 ? '0'+n : ''+n; }
@@ -818,19 +852,59 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     return 'rgb('+r+','+g+','+b+')';
   }
 
+  // End dates live inside the habit's existing `frequency` JSON (keys
+  // endDate, archived, pauses) so no database change is needed. They are
+  // unpacked here so the rest of the app sees plain habit fields.
+  //   endDate  - last day the habit counts, or null when ongoing
+  //   archived - true when "Archive Now" was used, so the habit leaves the
+  //              active list right away instead of the day after endDate
+  //   pauses   - [{start,end}] gaps between an end date and a restore
+  function habitFromRow(row){
+    var stored = row.frequency || { type:'daily' };
+    var frequency = {};
+    Object.keys(stored).forEach(function(k){
+      if(k !== 'endDate' && k !== 'archived' && k !== 'pauses') frequency[k] = stored[k];
+    });
+    return {
+      id: row.id, name: row.name, icon: row.emoji, color: row.color, frequency: frequency,
+      startDate: row.start_date || null, holidays: row.holidays || [],
+      endDate: stored.endDate || null, archived: !!stored.archived, pauses: stored.pauses || []
+    };
+  }
+  function frequencyForDb(habit){
+    var out = Object.assign({}, getFrequency(habit));
+    if(habit.endDate) out.endDate = habit.endDate;
+    if(habit.endDate && habit.archived) out.archived = true;
+    if(habit.pauses && habit.pauses.length) out.pauses = habit.pauses;
+    return out;
+  }
+
+  // Supabase returns at most 1000 rows per request, so read completions in
+  // pages. Otherwise older history silently goes missing as it grows.
+  async function fetchAllCompletions(){
+    var PAGE = 1000, all = [], from = 0;
+    while(true){
+      var res = await sb.from('completions').select('habit_id,date')
+        .order('date', { ascending: true }).order('habit_id', { ascending: true })
+        .range(from, from + PAGE - 1);
+      if(res.error) throw res.error;
+      var rows = res.data || [];
+      all = all.concat(rows);
+      if(rows.length < PAGE) return all;
+      from += PAGE;
+    }
+  }
+
   async function loadData(){
     if(!state.currentUser) return;
     try{
       var res = await sb.from('habits').select('*').order('sort_order', { ascending: true });
       var rows = res.data || [];
-      state.habits = rows.map(function(row){
-        return { id: row.id, name: row.name, icon: row.emoji, color: row.color, frequency: row.frequency || {type:'daily'}, startDate: row.start_date || null, holidays: row.holidays || [] };
-      });
+      state.habits = rows.map(habitFromRow);
     }catch(e){ console.error('load habits failed', e); state.habits = []; }
 
     try{
-      var cres = await sb.from('completions').select('habit_id,date');
-      var crows = cres.data || [];
+      var crows = await fetchAllCompletions();
       state.completions = {};
       crows.forEach(function(row){
         if(!state.completions[row.date]) state.completions[row.date] = [];
@@ -842,15 +916,16 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   // Habit CRUD — relational, so each action is a targeted insert/update/
   // delete rather than rewriting a whole blob.
   async function dbInsertHabit(habit){
-    var payload = { user_id: state.currentUser.id, name: habit.name, emoji: habit.icon, color: habit.color, frequency: habit.frequency, start_date: habit.startDate || null, holidays: habit.holidays || [], sort_order: state.habits.length };
+    var payload = { user_id: state.currentUser.id, name: habit.name, emoji: habit.icon, color: habit.color, frequency: frequencyForDb(habit), start_date: habit.startDate || null, holidays: habit.holidays || [], sort_order: state.habits.length };
     var res = await sb.from('habits').insert(payload).select().single();
     if(res.error){ showToast('Could not save habit. Check your connection and try again.'); return null; }
     var row = res.data;
-    return { id: row.id, name: row.name, icon: row.emoji, color: row.color, frequency: row.frequency, startDate: row.start_date || null, holidays: row.holidays || [] };
+    return habitFromRow(row);
   }
   async function dbUpdateHabit(habit){
-    var res = await sb.from('habits').update({ name: habit.name, emoji: habit.icon, color: habit.color, frequency: habit.frequency, start_date: habit.startDate || null, holidays: habit.holidays || [] }).eq('id', habit.id);
-    if(res.error){ showToast('Could not save changes. Check your connection and try again.'); }
+    var res = await sb.from('habits').update({ name: habit.name, emoji: habit.icon, color: habit.color, frequency: frequencyForDb(habit), start_date: habit.startDate || null, holidays: habit.holidays || [] }).eq('id', habit.id);
+    if(res.error){ showToast('Could not save changes. Check your connection and try again.'); return false; }
+    return true;
   }
   async function dbDeleteHabit(id){
     var res = await sb.from('habits').delete().eq('id', id);
@@ -873,11 +948,21 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   function showToast(message, retryKey, retryValue){
     var el = document.getElementById('save-toast');
     el.querySelector('.toast-msg').textContent = message;
+    el.classList.remove('info');
     el.classList.add('show');
     el.onclick = function(){
       hideToast();
       if(retryKey) saveWithRetry(retryKey, retryValue);
     };
+  }
+  // A plain confirmation that hides itself, without the retry prompt.
+  var infoToastTimer = null;
+  function showInfoToast(message){
+    showToast(message);
+    var el = document.getElementById('save-toast');
+    el.classList.add('info');
+    clearTimeout(infoToastTimer);
+    infoToastTimer = setTimeout(function(){ if(el.classList.contains('info')) hideToast(); }, 4000);
   }
   function hideToast(){
     var el = document.getElementById('save-toast');
@@ -889,6 +974,56 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   }
   function isFutureStart(habit){
     return !!(habit && habit.startDate && habit.startDate > todayStr());
+  }
+  function isArchived(habit){
+    if(!habit.endDate) return false;
+    var today = todayStr();
+    return habit.endDate < today || (habit.archived && habit.endDate <= today);
+  }
+  function activeHabits(){ return state.habits.filter(function(h){ return !isArchived(h); }); }
+  function archivedHabits(){
+    return state.habits.filter(isArchived).sort(function(a, b){
+      return a.endDate === b.endDate ? 0 : (a.endDate < b.endDate ? 1 : -1);
+    });
+  }
+  // Last day stats may use: yesterday, or the End Date if that came first.
+  function statsEndDate(habit){
+    var yesterday = addDays(todayStr(), -1);
+    return habit.endDate && habit.endDate < yesterday ? habit.endDate : yesterday;
+  }
+  // Days between an End Date and a later restore. A day someone checked off
+  // anyway still counts.
+  function isPaused(habit, dateStr){
+    return (habit.pauses || []).some(function(p){ return dateStr >= p.start && dateStr <= p.end; })
+      && !isDone(dateStr, habit.id);
+  }
+  function isExcused(habit, dateStr){
+    return isHoliday(habit, dateStr) || isPaused(habit, dateStr);
+  }
+  // The habit's pauses once its End Date changes to newEndDate. Reopening a
+  // habit whose End Date has passed turns the gap up to yesterday into a pause.
+  function pausesAfterEndDateChange(habit, newEndDate){
+    var pauses = (habit.pauses || []).slice();
+    var today = todayStr(), yesterday = addDays(today, -1);
+    var reopened = habit.endDate && habit.endDate < yesterday && (!newEndDate || newEndDate >= today);
+    if(reopened) pauses.push({ start: addDays(habit.endDate, 1), end: yesterday });
+    return pauses;
+  }
+  // Judges one weekly/monthly period: 'met', 'missed', 'skip' (doesn't
+  // count) or 'open' (still in progress). A period cut short by an End Date
+  // or a pause counts if the goal was met and is otherwise skipped.
+  function periodOutcome(habit, bounds, trackStart){
+    var cutShort = !!habit.endDate && habit.endDate < bounds.end;
+    var judgeEnd = cutShort ? habit.endDate : bounds.end;
+    if(judgeEnd > statsEndDate(habit)) return 'open';
+    var judgeStart = trackStart && bounds.start < trackStart ? trackStart : bounds.start;
+    if(judgeStart > judgeEnd) return 'skip';
+    if(isRangeFullyHoliday(habit, judgeStart, judgeEnd)) return 'skip';
+    if(isBucketSatisfied(habit, judgeStart, judgeEnd)) return 'met';
+    for(var d = judgeStart; !cutShort && d <= judgeEnd; d = addDays(d, 1)){
+      if(isPaused(habit, d)) cutShort = true;
+    }
+    return cutShort ? 'skip' : 'missed';
   }
   function fmtShortDate(ds){
     var p = ds.split('-');
@@ -1033,12 +1168,14 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     if(!trackStart) return null;
     var today = todayStr();
     if(trackStart > today) return null;
+    if(isArchived(habit)) return null;
     var bounds = calendarPeriodBounds(habit, today);
     var rangeStart = bounds.start < trackStart ? trackStart : bounds.start;
     var isCount = isCountModeHabit(habit);
     var target = isCount ? (getFrequency(habit).count || 1) : 1;
     var completions = countCompletionsInRange(habit.id, rangeStart, today);
-    var daysLeft = Math.round((new Date(bounds.end) - new Date(today)) / 86400000) + 1; // include today
+    var lastDay = habit.endDate && habit.endDate < bounds.end ? habit.endDate : bounds.end;
+    var daysLeft = Math.round((new Date(lastDay) - new Date(today)) / 86400000) + 1; // include today
     var periodWord = period === 7 ? 'week' : 'month';
     return { completions: completions, target: target, daysLeft: daysLeft, periodWord: periodWord, isCount: isCount };
   }
@@ -1078,7 +1215,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   function isRangeFullyHoliday(habit, startDate, endDate){
     var cursor = startDate, guard = 0;
     while(cursor <= endDate && guard < 40){
-      if(!isHoliday(habit, cursor)) return false;
+      if(!isExcused(habit, cursor)) return false;
       cursor = addDays(cursor, 1);
       guard++;
     }
@@ -1095,8 +1232,8 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   // really "missed" at all.
   function isDayMissed(habit, dateStr){
     if(isDone(dateStr, habit.id)) return false;
-    if(isHoliday(habit, dateStr)) return false;
-    var endDate = addDays(todayStr(), -1);
+    if(isExcused(habit, dateStr)) return false;
+    var endDate = statsEndDate(habit);
     if(dateStr > endDate) return false;
     var trackStart = trackingStartDate(habit);
     if(!trackStart || dateStr < trackStart) return false;
@@ -1107,10 +1244,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     var period = periodLength(habit);
     if(period === 1) return true;
 
-    var bounds = calendarPeriodBounds(habit, dateStr);
-    if(bounds.end > endDate) return false; // this period hasn't fully elapsed yet
-    var judgeStart = bounds.start < trackStart ? trackStart : bounds.start;
-    return !isBucketSatisfied(habit, judgeStart, bounds.end);
+    return periodOutcome(habit, calendarPeriodBounds(habit, dateStr), trackStart) === 'missed';
   }
 
   // Lifetime accomplished-rate: from the first day a habit was ever logged
@@ -1124,13 +1258,14 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     // Trends intentionally stop at yesterday — today is always "incomplete"
     // until the next day's entry is logged, so counting it would unfairly
     // drag the percentage down every single day.
-    var endDate = addDays(todayStr(), -1);
+    // An End Date freezes them there for good.
+    var endDate = statsEndDate(habit);
     var due = 0, done = 0, guard = 0;
 
     if(hasSpecificSchedule(habit)){
       var cursor = firstDate;
       while(cursor <= endDate && guard < 20000){
-        if(isDueOn(habit, cursor) && !isHoliday(habit, cursor)){
+        if(isDueOn(habit, cursor) && !isExcused(habit, cursor)){
           due++;
           if(isDone(cursor, habit.id)) done++;
         }
@@ -1142,7 +1277,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       if(period === 1){
         var cursor2 = firstDate;
         while(cursor2 <= endDate && guard < 20000){
-          if(!isHoliday(habit, cursor2)){
+          if(!isExcused(habit, cursor2)){
             due++;
             if(isDone(cursor2, habit.id)) done++;
           }
@@ -1157,12 +1292,10 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         // drag this number around while it's still underway.
         var bounds = calendarPeriodBounds(habit, firstDate);
         while(bounds.start <= endDate && guard < 2000){
-          if(bounds.end > endDate) break;
-          var judgeStart = bounds.start < firstDate ? firstDate : bounds.start;
-          if(!isRangeFullyHoliday(habit, judgeStart, bounds.end)){
-            due++;
-            if(isBucketSatisfied(habit, judgeStart, bounds.end)) done++;
-          }
+          var outcome = periodOutcome(habit, bounds, firstDate);
+          if(outcome === 'open') break;
+          if(outcome !== 'skip') due++;
+          if(outcome === 'met') done++;
           bounds = nextPeriodBounds(habit, bounds.end);
           guard++;
         }
@@ -1216,16 +1349,18 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
 
     // Same reasoning as lifetimeStats: today doesn't count until it's
     // actually logged, which typically happens the next day.
-    var endDate = addDays(todayStr(), -1);
+    var endDate = statsEndDate(habit);
     var boundStart = trackingStartDate(habit);
+    if(!boundStart) return 0;
 
-    if(hasSpecificSchedule(habit)){
+    // Daily habits are due every day, so they share the day-by-day count.
+    if(hasSpecificSchedule(habit) || periodLength(habit) === 1){
       var streakA = 0;
       var cursor = endDate;
       var guardA = 0;
-      while(guardA < 800){
+      while(guardA < 20000){
         if(boundStart && cursor < boundStart) break;
-        if(isDueOn(habit, cursor) && !isHoliday(habit, cursor)){
+        if(isDueOn(habit, cursor) && !isExcused(habit, cursor)){
           if(isDone(cursor, habitId)) streakA++;
           else break;
         }
@@ -1235,35 +1370,21 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       return streakA;
     }
 
-    var len = periodLength(habit);
     var streak = 0;
-    var iterations = 0;
-    // Start from the most recent fully-elapsed calendar period (skip a
-    // still-in-progress current period entirely for streak purposes).
     var bounds = calendarPeriodBounds(habit, endDate);
-    if(bounds.end > endDate){
+    // Skip the period still in progress, and stop at the first missed one.
+    for(var i = 0; i < 2000 && bounds.end >= boundStart; i++){
+      var outcome = periodOutcome(habit, bounds, boundStart);
+      if(outcome === 'missed') break;
+      if(outcome === 'met') streak++;
       bounds = calendarPeriodBounds(habit, addDays(bounds.start, -1));
-    }
-    while(iterations < 200){
-      if(boundStart && bounds.start < boundStart) break;
-      var judgeStart = bounds.start < boundStart ? boundStart : bounds.start;
-      if(isRangeFullyHoliday(habit, judgeStart, bounds.end)){
-        bounds = calendarPeriodBounds(habit, addDays(bounds.start, -1));
-        iterations++;
-        continue;
-      }
-      var satisfied = isBucketSatisfied(habit, judgeStart, bounds.end);
-      if(satisfied) streak++;
-      else break;
-      bounds = calendarPeriodBounds(habit, addDays(bounds.start, -1));
-      iterations++;
     }
     return streak;
   }
 
   function bestStreak(){
     var best = 0;
-    state.habits.forEach(function(h){ best = Math.max(best, getStreak(h.id)); });
+    activeHabits().forEach(function(h){ best = Math.max(best, getStreak(h.id)); });
     return best;
   }
 
@@ -1302,8 +1423,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   }
 
   function renderTrendsList(el){
+    var habits = activeHabits();
     var html = '<div class="section-label">Habits</div>';
-    if(state.habits.length === 0){
+    if(habits.length === 0){
       html += '<div class="empty">'
         + '<div class="empty-dots">'
         + '<span style="width:10px;height:10px;background:#FF6B6B;transform:translateY(3px)"></span>'
@@ -1314,10 +1436,10 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         + '<span style="width:14px;height:14px;background:#6C7FFF;transform:translateY(-5px)"></span>'
         + '<span style="width:10px;height:10px;background:#B583F7;transform:translateY(3px)"></span>'
         + '</div>'
-        + '<div class="title">No Habits Yet</div>Add a habit from the Habits tab, then come back here to see its calendar.'
+        + '<div class="title">No '+(state.habits.length ? 'Active ' : '')+'Habits'+(state.habits.length ? '' : ' Yet')+'</div>Add a habit from the Habits tab, then come back here to see its calendar.'
         + '</div>';
     } else {
-      state.habits.forEach(function(h){
+      habits.forEach(function(h){
         var stats = lifetimeStats(h);
         html += '<div class="trend-habit-row" data-habit="'+h.id+'">';
         html += '<div class="habit-emoji" style="border-color:'+hexToRgba(h.color,0.6)+';color:'+h.color+';">'+iconSvg(h.icon,18)+'</div>';
@@ -1328,7 +1450,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         html += '</div>';
       });
     }
-    var conflicts = habitsWithStartDateConflict();
+    var conflicts = habitsWithStartDateConflict().filter(function(h){ return !isArchived(h); });
     if(conflicts.length > 0){
       html += '<div class="conflict-banner">';
       html += '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>';
@@ -1356,7 +1478,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     }
     // matches lifetimeStats: today never gets a cell at all, since it's
     // always "incomplete" until logged the next day
-    var endDate = addDays(todayStr(), -1);
+    var endDate = statsEndDate(habit);
     if(endDate < firstDate){
       return '<div class="box-tracker-empty">Check off a day below to start your history</div>';
     }
@@ -1415,30 +1537,37 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   }
 
   function renderTrendsCalendar(el){
-    var habit = state.habits.filter(function(h){ return h.id === state.trendsHabitId; })[0];
+    var habits = activeHabits();
+    var habit = habits.filter(function(h){ return h.id === state.trendsHabitId; })[0];
     if(!habit){
       state.trendsView = 'list';
       renderTrendsList(el);
       return;
     }
-    var monthStr = state.trendsMonth || currentMonthStr();
+    renderHabitDetail(el, habit, habits);
+  }
+
+  // One habit's stats and calendar. Trends passes its habit list for the
+  // previous/next arrows. Archive Trends passes archive options instead.
+  function renderHabitDetail(el, habit, habits, archive){
+    var monthStr = archive ? archive.month : (state.trendsMonth || currentMonthStr());
     var parts = monthStr.split('-');
     var year = parseInt(parts[0],10), monthIdx = parseInt(parts[1],10) - 1;
     var firstDow = (new Date(year, monthIdx, 1).getDay() + 6) % 7;
     var daysInMonth = new Date(year, monthIdx+1, 0).getDate();
     var monthLabel = new Date(year, monthIdx, 1).toLocaleDateString(undefined, { month:'long', year:'numeric' });
-    var isCurrentMonth = monthStr === currentMonthStr();
+    var isCurrentMonth = monthStr >= (archive ? archive.lastMonth : currentMonthStr());
     var todayVal = todayStr();
 
     var lifetime = lifetimeStats(habit);
 
-    var html = '';
-    var habitIdx = state.habits.findIndex(function(h){ return h.id === habit.id; });
-    var hasNextHabit = habitIdx !== -1 && habitIdx < state.habits.length - 1;
+    var html = archive ? archive.pickerHtml : '';
+    var habitIdx = habits.findIndex(function(h){ return h.id === habit.id; });
+    var hasNextHabit = habitIdx !== -1 && habitIdx < habits.length - 1;
     var hasPrevHabit = habitIdx > 0;
 
     html += '<div class="cal-header">';
-    html += '<button class="cal-back" id="cal-back-btn" aria-label="Back to all habits"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button>';
+    if(!archive) html += '<button class="cal-back" id="cal-back-btn" aria-label="Back to all habits"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button>';
     if(hasPrevHabit){
       html += '<button class="cal-prev" id="cal-prev-habit-btn" aria-label="Previous habit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>';
     }
@@ -1449,18 +1578,22 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     html += '</div>';
 
     var histStart = trackingStartDate(habit);
-    var hasHistory = !!histStart && histStart <= addDays(todayStr(), -1);
+    var hasHistory = !!histStart && histStart <= statsEndDate(habit);
+    if(archive) html += archive.datesHtml;
+    else if(habit.endDate) html += '<div class="archive-dates">Ends '+fmtShortDate(habit.endDate)+'</div>';
 
     if(lifetime){
       var isCalendarPeriodHabit = !hasSpecificSchedule(habit) && periodLength(habit) > 1;
       var periodNoun = periodLength(habit) === 7 ? 'week' : 'month';
       var periodNounPlural = lifetime.due === 1 ? periodNoun : periodNoun + 's';
       var labelText = isCalendarPeriodHabit
-        ? lifetime.done + ' of ' + lifetime.due + ' ' + periodNounPlural + ' hit since you started tracking'
-        : lifetime.done + ' of ' + lifetime.due + ' days completed since you started tracking';
+        ? lifetime.done + ' of ' + lifetime.due + ' ' + periodNounPlural + ' hit '+(archive ? 'before it ended' : 'since you started tracking')
+        : lifetime.done + ' of ' + lifetime.due + ' days completed '+(archive ? 'before it ended' : 'since you started tracking');
       html += '<div class="lifetime-card"><div class="lifetime-card-pct" style="color:'+habit.color+';">'+lifetime.pct+'%</div>';
       html += '<div class="lifetime-card-label">'+labelText+'</div></div>';
     }
+
+    if(archive) html += archive.statsHtml;
 
     var currentPeriod = currentPeriodStatus(habit);
     if(currentPeriod){
@@ -1530,49 +1663,212 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     html += '<div class="box-legend-item"><span class="box-legend-swatch cal-swatch" style="background:'+hexToRgba(habit.color, 0.18)+';border:1px solid '+habit.color+';color:'+habit.color+';">\u2713</span>Completed</div>';
     html += '<div class="box-legend-item"><span class="box-legend-swatch cal-swatch" style="background:'+hexToRgba(habit.color, 0.5)+';"></span>Not Completed</div>';
     html += '<div class="box-legend-item"><span class="box-legend-swatch cal-swatch" style="background:'+hexToRgba(habit.color, 0.25)+';"></span>Exception</div>';
-    html += '<div class="box-legend-item"><span class="box-legend-swatch cal-swatch" style="border:1.5px solid var(--ink);background:var(--paper);"></span>Today</div>';
+    if(!archive || monthStr === currentMonthStr()) html += '<div class="box-legend-item"><span class="box-legend-swatch cal-swatch" style="border:1.5px solid var(--ink);background:var(--paper);"></span>Today</div>';
     html += '</div>';
+
+    if(archive) html += archive.actionsHtml;
 
     el.innerHTML = html;
 
-    var trackerEl = document.getElementById('box-tracker');
+    var trackerEl = el.querySelector('#box-tracker');
     if(trackerEl) trackerEl.parentElement.scrollLeft = trackerEl.scrollWidth;
 
-    document.getElementById('cal-back-btn').addEventListener('click', function(){
+    function setMonth(month){
+      if(archive){ archive.onMonth(month); return; }
+      state.trendsMonth = month;
+      renderTrends();
+    }
+    if(!archive) el.querySelector('#cal-back-btn').addEventListener('click', function(){
       state.trendsView = 'list';
       renderTrends();
     });
     if(hasPrevHabit){
-      document.getElementById('cal-prev-habit-btn').addEventListener('click', function(){
-        state.trendsHabitId = state.habits[habitIdx - 1].id;
+      el.querySelector('#cal-prev-habit-btn').addEventListener('click', function(){
+        state.trendsHabitId = habits[habitIdx - 1].id;
         state.trendsMonth = currentMonthStr();
         renderTrends();
       });
     }
     if(hasNextHabit){
-      document.getElementById('cal-next-habit-btn').addEventListener('click', function(){
-        state.trendsHabitId = state.habits[habitIdx + 1].id;
+      el.querySelector('#cal-next-habit-btn').addEventListener('click', function(){
+        state.trendsHabitId = habits[habitIdx + 1].id;
         state.trendsMonth = currentMonthStr();
         renderTrends();
       });
     }
-    document.getElementById('cal-prev').addEventListener('click', function(){
-      state.trendsMonth = shiftMonth(monthStr, -1);
-      renderTrends();
+    el.querySelector('#cal-prev').addEventListener('click', function(){
+      setMonth(shiftMonth(monthStr, -1));
     });
     if(!isCurrentMonth){
-      document.getElementById('cal-next').addEventListener('click', function(){
-        state.trendsMonth = shiftMonth(monthStr, 1);
-        renderTrends();
+      el.querySelector('#cal-next').addEventListener('click', function(){
+        setMonth(shiftMonth(monthStr, 1));
       });
     }
   }
 
+  function habitsViewSegHtml(){
+    return '<div class="seg-control habits-view-seg">'
+      + [['active','Active'],['archive','Archive']].map(function(v){
+          return '<div class="seg-opt'+(state.habitsView===v[0]?' selected':'')+'" role="button" data-habits-view="'+v[0]+'">'+v[1]+'</div>';
+        }).join('') + '</div>';
+  }
+  function bindHabitsViewSeg(el){
+    el.querySelectorAll('[data-habits-view]').forEach(function(btn){
+      btn.addEventListener('click', function(){
+        state.habitsView = btn.getAttribute('data-habits-view');
+        state.archiveHabitId = null;
+        state.archiveMonth = null;
+        renderHabits();
+      });
+    });
+  }
+
+  // Check-ins that count: from the Start Date through the End Date.
+  function countedCheckins(habit){
+    var start = trackingStartDate(habit), n = 0;
+    Object.keys(state.completions).forEach(function(d){
+      if(start && d >= start && d <= habit.endDate && isDone(d, habit.id)) n++;
+    });
+    return n;
+  }
+  function statGridHtml(stats){
+    return '<div class="stat-grid">' + stats.map(function(x){
+      return '<div class="stat-card"><div class="val">'+x[0]+'</div><div class="lbl">'+x[1]+'</div></div>';
+    }).join('') + '</div>';
+  }
+  function archiveDates(habit){
+    var start = trackingStartDate(habit);
+    return (start ? fmtShortDate(start) : 'No start') + ' to ' + fmtShortDate(habit.endDate);
+  }
+  function streakUnit(habit){
+    var period = hasSpecificSchedule(habit) ? 1 : periodLength(habit);
+    return period === 7 ? 'week' : (period === 30 ? 'month' : 'day');
+  }
+
+  function renderArchive(el){
+    var habits = archivedHabits();
+    var top = habitsViewSegHtml() + '<div class="section-label">Archive Trends</div>';
+    if(habits.length === 0){
+      el.innerHTML = top + '<div class="empty"><div class="title">Nothing Archived Yet</div>'
+        + 'Edit a habit and give it an End Date, or tap Archive Now. Its history will show up here.</div>';
+      bindHabitsViewSeg(el);
+      return;
+    }
+    var habit = habits.filter(function(h){ return h.id === state.archiveHabitId; })[0];
+    if(!habit) state.archiveHabitId = null;
+
+    var picker = top + '<div class="archive-picker">'
+      + '<button class="archive-chip'+(habit?'':' selected')+'" data-archive-pick="">All ('+habits.length+')</button>'
+      + habits.map(function(h){
+          return '<button class="archive-chip'+(habit===h?' selected':'')+'" data-archive-pick="'+h.id+'">'
+            + '<span style="display:flex;color:'+h.color+';">'+iconSvg(h.icon,15)+'</span>'+escapeHtml(h.name)+'</button>';
+        }).join('') + '</div>';
+    var lastMonth = (habit || habits[0]).endDate.slice(0,7);
+    var month = state.archiveMonth && state.archiveMonth < lastMonth ? state.archiveMonth : lastMonth;
+    function onMonth(m){ state.archiveMonth = m; renderHabits(); }
+
+    if(habit){
+      var streak = getStreak(habit.id), unit = streakUnit(habit);
+      var start = trackingStartDate(habit);
+      var daysTracked = start && start <= habit.endDate
+        ? Math.round((new Date(habit.endDate) - new Date(start)) / 86400000) + 1 : 0;
+      renderHabitDetail(el, habit, [], {
+        month: month, lastMonth: lastMonth, onMonth: onMonth, pickerHtml: picker,
+        datesHtml: '<div class="archive-dates">'+archiveDates(habit)+'</div>',
+        statsHtml: statGridHtml([
+          [countedCheckins(habit), 'Check-ins'],
+          [streak, unit + ' streak at end'],
+          [daysTracked, 'Days start to end']
+        ]),
+        actionsHtml: '<div class="archive-actions"><button class="outline-btn" id="archive-edit-btn">Edit</button>'
+          + '<button class="outline-btn" id="archive-restore-btn">Restore Habit</button></div>'
+      });
+      el.querySelector('#archive-edit-btn').addEventListener('click', function(){ openModal(habit); });
+      el.querySelector('#archive-restore-btn').addEventListener('click', function(){ restoreHabit(habit); });
+    } else {
+      renderArchiveAll(el, habits, picker, month, month >= lastMonth, onMonth);
+    }
+    bindHabitsViewSeg(el);
+    el.querySelectorAll('[data-archive-pick]').forEach(function(btn){
+      btn.addEventListener('click', function(){ pickArchived(btn.getAttribute('data-archive-pick') || null); });
+    });
+    var chosen = el.querySelector('.archive-chip.selected');
+    if(chosen) chosen.parentNode.scrollLeft = chosen.offsetLeft - 16;
+  }
+  function pickArchived(id){
+    state.archiveHabitId = id;
+    state.archiveMonth = null;
+    renderHabits();
+    document.querySelector('main').scrollTop = 0;
+  }
+
+  function renderArchiveAll(el, habits, picker, month, atLastMonth, onMonth){
+    var due = 0, done = 0, checkins = 0;
+    habits.forEach(function(h){
+      var st = lifetimeStats(h);
+      if(st){ due += st.due; done += st.done; }
+      checkins += countedCheckins(h);
+    });
+    var html = picker;
+    if(due) html += '<div class="lifetime-card"><div class="lifetime-card-pct">'+Math.round(done/due*100)+'%</div>'
+      + '<div class="lifetime-card-label">'+done+' of '+due+' goals hit across archived habits</div></div>';
+    html += statGridHtml([[habits.length, habits.length === 1 ? 'Habit' : 'Habits'], [checkins, 'Check-ins'], [done, 'Goals hit']]);
+
+    habits.forEach(function(h){
+      var st = lifetimeStats(h);
+      html += '<div class="trend-habit-row" data-archive-pick="'+h.id+'">'
+        + '<div class="habit-emoji" style="border-color:'+hexToRgba(h.color,0.6)+';color:'+h.color+';">'+iconSvg(h.icon,18)+'</div>'
+        + '<div style="flex:1;min-width:0;"><div style="font-size:14px;font-weight:500;">'+escapeHtml(h.name)+'</div>'
+        + '<div class="freq-badge">'+archiveDates(h)+'</div></div>'
+        + '<div class="lifetime-pct" style="'+(st?'color:'+h.color+';':'')+'">'+(st ? st.pct+'%' : '—')+'</div>'
+        + '<div class="chevron"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></div></div>';
+    });
+
+    var parts = month.split('-'), year = parseInt(parts[0],10), monthIdx = parseInt(parts[1],10) - 1;
+    var label = new Date(year, monthIdx, 1).toLocaleDateString(undefined, { month:'long', year:'numeric' });
+    html += '<div class="cal-nav" style="margin-top:16px;">'
+      + '<button class="date-nav-btn" id="archive-prev" aria-label="Previous month"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>'
+      + '<div class="cal-month-label">'+label+'</div>'
+      + '<button class="date-nav-btn" id="archive-next" aria-label="Next month" '+(atLastMonth?'disabled':'')+'><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></button></div>';
+    html += '<div class="cal-dow-row">' + WEEKDAY_ORDER.map(function(d){ return '<div class="cal-dow-label">'+WEEKDAY_LABELS[d]+'</div>'; }).join('') + '</div>';
+    html += '<div class="cal-grid">';
+    var firstDow = (new Date(year, monthIdx, 1).getDay() + 6) % 7;
+    var daysInMonth = new Date(year, monthIdx+1, 0).getDate();
+    for(var i=0;i<firstDow;i++) html += '<div class="cal-cell pad"></div>';
+    for(var day=1; day<=daysInMonth; day++){
+      var ds = month + '-' + pad(day);
+      html += '<div class="cal-cell"><span class="day-num">'+day+'</span><div class="cal-dots">'
+        + habits.filter(function(h){ return isDone(ds, h.id); }).map(function(h){
+            return '<span style="background:'+h.color+';" title="'+escapeHtml(h.name)+'"></span>';
+          }).join('') + '</div></div>';
+    }
+    html += '</div><div class="box-legend cal-legend" style="margin:14px 0 0;">'
+      + habits.map(function(h){
+          return '<div class="box-legend-item"><span class="box-legend-swatch" style="border-radius:50%;background:'+h.color+';"></span>'+escapeHtml(h.name)+'</div>';
+        }).join('') + '</div>';
+    el.innerHTML = html;
+    el.querySelector('#archive-prev').addEventListener('click', function(){ onMonth(shiftMonth(month, -1)); });
+    el.querySelector('#archive-next').addEventListener('click', function(){ if(!atLastMonth) onMonth(shiftMonth(month, 1)); });
+  }
+
+  async function restoreHabit(habit){
+    var idx = state.habits.indexOf(habit);
+    if(idx === -1) return;
+    var restored = Object.assign({}, habit, { endDate: null, archived: false, pauses: pausesAfterEndDateChange(habit, null) });
+    if(!(await dbUpdateHabit(restored))) return;
+    // A refresh may have replaced the list while saving, so match by id.
+    state.habits = state.habits.map(function(h){ return h.id === restored.id ? restored : h; });
+    state.archiveHabitId = null;
+    renderHabits(); renderTrends(); renderDayLog();
+    showInfoToast(restored.name + ' is active again.');
+  }
 
   function renderHabits(){
     var el = document.getElementById('screen-habits');
-    var html = '<div class="section-label">Habits</div>';
-    if(state.habits.length === 0){
+    if(state.habitsView === 'archive'){ renderArchive(el); return; }
+    var habits = activeHabits();
+    var html = habitsViewSegHtml() + '<div class="section-label">Habits</div>';
+    if(habits.length === 0){
       html += '<div class="empty">'
         + '<div class="empty-dots">'
         + '<span style="width:10px;height:10px;background:#FF6B6B;transform:translateY(3px)"></span>'
@@ -1583,15 +1879,15 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         + '<span style="width:14px;height:14px;background:#6C7FFF;transform:translateY(-5px)"></span>'
         + '<span style="width:10px;height:10px;background:#B583F7;transform:translateY(3px)"></span>'
         + '</div>'
-        + '<div class="title">No Habits Yet</div>Tap below to add your first one.'
+        + '<div class="title">'+(state.habits.length ? 'No Active Habits' : 'No Habits Yet')+'</div>Tap below to add '+(state.habits.length ? 'one.' : 'your first one.')
         + '</div>';
     } else {
-      state.habits.forEach(function(h){
+      habits.forEach(function(h){
         html += '<div class="manage-row" data-habit-id="'+h.id+'">';
         html += '<div class="drag-handle" aria-label="Drag to reorder"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="5" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="9" cy="19" r="1.5"/><circle cx="15" cy="5" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="15" cy="19" r="1.5"/></svg></div>';
         html += '<div class="habit-emoji" style="border-color:'+hexToRgba(h.color,0.6)+';color:'+h.color+';">'+iconSvg(h.icon,18)+'</div>';
         html += '<div style="flex:1;min-width:0;"><div style="font-size:14px;font-weight:500;">'+escapeHtml(h.name)+'</div>';
-        html += '<div class="freq-badge">'+formatFrequency(h)+(isFutureStart(h)?' · Starts '+fmtShortDate(h.startDate):'')+'</div></div>';
+        html += '<div class="freq-badge">'+formatFrequency(h)+(isFutureStart(h)?' · Starts '+fmtShortDate(h.startDate):'')+(h.endDate?' · Ends '+fmtShortDate(h.endDate):'')+'</div></div>';
         html += '<div class="row-actions">';
         html += '<button class="icon-btn" data-edit="'+h.id+'" aria-label="Edit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg></button>';
         html += '<button class="icon-btn danger" data-del="'+h.id+'" aria-label="Delete"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0-1 14a2 2 0 01-2 2H7a2 2 0 01-2-2L4 6"/></svg></button>';
@@ -1600,6 +1896,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     }
     html += '<button class="add-btn" id="open-add-habit">+ Add Habit</button>';
     el.innerHTML = html;
+    bindHabitsViewSeg(el);
     el.querySelectorAll('[data-edit]').forEach(function(btn){
       btn.addEventListener('click', function(){
         var id = btn.getAttribute('data-edit');
@@ -1665,13 +1962,18 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       if(targetIndex !== startIndex){
         var id = row.getAttribute('data-habit-id');
         var idx = -1;
+        // Rows only show active habits, so reorder those and keep archived
+        // habits after them.
+        var archived = state.habits.filter(isArchived);
+        state.habits = activeHabits();
         state.habits.forEach(function(h, i){ if(h.id === id) idx = i; });
         if(idx !== -1){
           var insertAt = (idx < targetIndex) ? targetIndex - 1 : targetIndex;
           var moved = state.habits.splice(idx, 1)[0];
           state.habits.splice(insertAt, 0, moved);
-          dbUpdateSortOrders();
         }
+        state.habits = state.habits.concat(archived);
+        if(idx !== -1) dbUpdateSortOrders();
       }
       renderHabits(); renderTrends(); renderDayLog();
     }
@@ -1715,13 +2017,15 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         + '</div>';
     } else {
       var visibleHabits = state.habits.filter(function(h){
-        return !(h.startDate && h.startDate > dateStr) || isDone(dateStr, h.id);
+        var started = !(h.startDate && h.startDate > dateStr);
+        var ended = !!h.endDate && h.endDate < dateStr;
+        return (started && !ended) || isDone(dateStr, h.id);
       });
       var doneCount = visibleHabits.filter(function(h){ return isDone(dateStr, h.id); }).length;
       html += '<div class="section-label">'+doneCount+' of '+visibleHabits.length+' checked off</div>';
       if(visibleHabits.length === 0){
-        var nextStart = state.habits.map(function(h){ return h.startDate; }).filter(Boolean).sort()[0];
-        html += '<div class="box-tracker-empty">No habits have started yet on this date'+(nextStart?(' (first one starts '+fmtShortDate(nextStart)+')'):'')+'.</div>';
+        var nextStart = state.habits.map(function(h){ return h.startDate; }).filter(function(d){ return d && d > dateStr; }).sort()[0];
+        html += '<div class="box-tracker-empty">No active habits on this date'+(nextStart?(' (next one starts '+fmtShortDate(nextStart)+')'):'')+'.</div>';
       }
       visibleHabits.forEach(function(h){
         var done = isDone(dateStr, h.id);
@@ -1793,6 +2097,10 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     var startDateInput = document.getElementById('habit-startdate-input');
     startDateInput.value = startDateVal;
     startDateInput.removeAttribute('max');
+    document.getElementById('habit-enddate-input').value = (habit && habit.endDate) || '';
+    document.getElementById('enddate-error').classList.remove('show');
+    document.getElementById('modal-archive-now').style.display =
+      habit && !isArchived(habit) && !isFutureStart(habit) ? 'block' : 'none';
     state.selectedHolidays = habit && habit.holidays ? habit.holidays.slice() : [];
     document.getElementById('habit-holiday-start-input').value = '';
     document.getElementById('habit-holiday-end-input').value = '';
@@ -2072,7 +2380,16 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     endInput.value = '';
   });
 
-  async function saveHabit(){
+  document.getElementById('habit-enddate-clear').addEventListener('click', function(){
+    document.getElementById('habit-enddate-input').value = '';
+    document.getElementById('enddate-error').classList.remove('show');
+  });
+  document.getElementById('habit-enddate-input').addEventListener('input', function(){
+    document.getElementById('enddate-error').classList.remove('show');
+  });
+  document.getElementById('modal-archive-now').addEventListener('click', function(){ saveHabit(true); });
+
+  async function saveHabit(archiveNow){
     var name = document.getElementById('habit-name-input').value.trim();
     if(!name){
       document.getElementById('habit-name-input').style.borderColor = 'var(--rust)';
@@ -2103,7 +2420,23 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     }
     var startDate = document.getElementById('habit-startdate-input').value || todayStr();
     var holidays = state.selectedHolidays.slice();
+    var endDate = archiveNow ? todayStr() : (document.getElementById('habit-enddate-input').value || null);
+    if(endDate && endDate < startDate){
+      var endErr = document.getElementById('enddate-error');
+      endErr.classList.add('show');
+      endErr.scrollIntoView({ block:'center' });
+      return;
+    }
+    var nowArchived = false;
     if(state.editingHabitId){
+      var editing = state.habits.filter(function(h){ return h.id === state.editingHabitId; })[0];
+      if(endDate && !(editing && editing.endDate === endDate)){
+        var after = Object.keys(state.completions).filter(function(d){ return d > endDate && isDone(d, state.editingHabitId); }).length;
+        if(after && !window.confirm(
+          'This habit has ' + after + ' completed ' + (after === 1 ? 'entry' : 'entries') + ' after this End Date (' + endDate + ').\n\n' +
+          'Days logged after the End Date won\'t count toward trends or streaks. Save anyway?'
+        )) return;
+      }
       var earliestCompletion = findFirstCompletionDate(state.editingHabitId);
       if(earliestCompletion && startDate > earliestCompletion){
         var confirmStart = window.confirm(
@@ -2115,16 +2448,20 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       var idx = -1;
       state.habits.forEach(function(h, i){ if(h.id === state.editingHabitId) idx = i; });
       if(idx !== -1){
-        var updated = { id: state.editingHabitId, name: name, icon: state.selectedIcon, color: state.selectedColor, frequency: frequency, startDate: startDate, holidays: holidays };
+        var updated = { id: state.editingHabitId, name: name, icon: state.selectedIcon, color: state.selectedColor, frequency: frequency, startDate: startDate, holidays: holidays, endDate: endDate,
+          archived: archiveNow || (state.habits[idx].archived && state.habits[idx].endDate === endDate),
+          pauses: pausesAfterEndDateChange(state.habits[idx], endDate) };
+        nowArchived = isArchived(updated) && !isArchived(state.habits[idx]);
         state.habits[idx] = updated;
-        await dbUpdateHabit(updated);
+        if(!(await dbUpdateHabit(updated))) nowArchived = false;
       }
     } else {
-      var inserted = await dbInsertHabit({ name: name, icon: state.selectedIcon, color: state.selectedColor, frequency: frequency, startDate: startDate, holidays: holidays });
+      var inserted = await dbInsertHabit({ name: name, icon: state.selectedIcon, color: state.selectedColor, frequency: frequency, startDate: startDate, holidays: holidays, endDate: endDate });
       if(inserted) state.habits.push(inserted);
     }
     closeModal();
     renderHabits(); renderTrends(); renderDayLog();
+    if(nowArchived) showInfoToast(name + ' moved to Archive.');
   }
 
   function switchTab(tab){
@@ -2137,7 +2474,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     document.body.classList.toggle('daylog-tab', tab==='daylog');
     document.getElementById('daylog-date-bar').classList.toggle('show', tab==='daylog');
     if(tab==='trends') renderTrends();
-    if(tab==='habits') renderHabits();
+    if(tab==='habits'){ state.habitsView = 'active'; renderHabits(); }
     if(tab==='daylog') renderDayLog();
   }
 
@@ -2145,7 +2482,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     btn.addEventListener('click', function(){ switchTab(btn.getAttribute('data-tab')); });
   });
   document.getElementById('modal-cancel').addEventListener('click', closeModal);
-  document.getElementById('modal-save').addEventListener('click', saveHabit);
+  document.getElementById('modal-save').addEventListener('click', function(){ saveHabit(false); });
   document.getElementById('modal-overlay').addEventListener('click', function(e){
     if(e.target.id === 'modal-overlay') closeModal();
   });
