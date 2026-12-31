@@ -26,6 +26,13 @@ A single-file, mobile-first habit tracker with a dark, colorful UI, email + pass
   - A final week or month cut short by the End Date counts if the goal was met, and is left out if it wasn't.
   - **Restore Habit** clears the End Date. The days in between don't count as missed.
 - **Guide** (Habits tab → Guide): read-only reference notes on building good habits and eliminating bad ones. To add more, edit `GUIDE_SECTIONS` in `index.html`.
+- **Journal** (Habits tab → Journal): a check-in every 2 weeks that opens by itself when it's due.
+  - Step 1 shows your results for the 14 days before the review and asks 4 questions. Step 2 suggests a new habit, alternating longevity and leisure. You can decline.
+  - **Remind Me Tomorrow** puts a due review off for a day.
+  - Past check-ins keep your answers, that period's results, and the habit you added or declined. You can edit the answers or delete a check-in.
+  - **Change** sets your next review date and habit type. New users start 2 weeks after they first open the app.
+  - A late check-in doesn't move the 2-week rhythm. If the next date would be less than a week away, it moves 2 weeks further.
+  - To change the questions or habit ideas, edit `JOURNAL_QUESTIONS` and `JOURNAL_TYPES` in `index.html`.
 - **Calendar-aligned trends**: weekly and monthly targets reset on real calendar boundaries (every Monday, every 1st of the month), not a rolling window. The historical % reflects only fully completed periods, and the "this week/month" card always shows current progress.
 - **Weeks start on Monday** throughout.
 - **Sign-in**: email + password, with a one-time email code for first-time sign-in and forgotten passwords. "Stay logged in" is on by default. The last-used email is remembered on each device.
@@ -129,7 +136,56 @@ create table pending_invites (
 );
 
 alter table pending_invites enable row level security;
+
+-- Let the API reach these tables. Newer Supabase projects don't do this
+-- on their own. Row Level Security above still limits who sees what.
+grant select, insert, update, delete on habits, completions to authenticated;
+grant select, insert, update, delete on pending_invites to service_role;
 ```
+
+Then run this for the Habit Journal. **If you already have HabitTrax running, this is the only block you need to run.** It adds two tables, leaves existing data alone, and is safe to run more than once:
+
+```sql
+-- Habit Journal: one row of review settings per user
+create table if not exists journal_settings (
+  user_id uuid primary key default auth.uid() references auth.users(id) on delete cascade,
+  next_date date not null,
+  next_type text not null default 'longevity' check (next_type in ('longevity', 'leisure')),
+  snooze_until date
+);
+
+-- Habit Journal: one row per check-in
+create table if not exists journal_entries (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  entry_date date not null,
+  period_start date not null,
+  period_end date not null,
+  answers jsonb not null default '[]'::jsonb,
+  stats jsonb not null default '{}'::jsonb,
+  new_habit jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  unique (user_id, entry_date)
+);
+
+-- Signed-in users can reach these tables, but only their own rows
+alter table journal_settings enable row level security;
+alter table journal_entries enable row level security;
+
+grant select, insert, update, delete on journal_settings, journal_entries to authenticated;
+
+drop policy if exists "Users manage own journal settings" on journal_settings;
+create policy "Users manage own journal settings" on journal_settings
+  for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+drop policy if exists "Users manage own journal entries" on journal_entries;
+create policy "Users manage own journal entries" on journal_entries
+  for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+notify pgrst, 'reload schema';
+```
+
+Until it's run, the rest of the app works as usual and the Journal says it isn't set up yet.
 
 The `holidays` column is where Exception dates are stored. The name is kept for compatibility, so existing data keeps working. Don't rename it unless you also change `index.html`.
 
