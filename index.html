@@ -498,6 +498,34 @@
   .btn-cancel{ background:var(--bg); border:1.5px solid var(--line); color:var(--ink); }
   .btn-save{ background:var(--accent); border:none; color:#17121F; box-shadow:0 4px 16px var(--accent-glow); }
 
+  /* ---- Habit Journal ---- */
+  #journal-modal{ max-height:88vh; }
+  .journal-sub{ font-size:13px; line-height:1.5; color:var(--ink-soft); margin:-8px 0 16px; }
+  .journal-modal-step{ font-family:var(--font-mono); font-size:11px; color:var(--accent); margin-bottom:6px; }
+  .modal label.journal-q{ font-family:var(--font-body); font-size:15px; font-weight:500; text-transform:none; letter-spacing:0; color:var(--ink); margin:18px 0 8px; }
+  .modal textarea{
+    display:block; width:100%; min-height:76px; padding:11px 12px; border:1.5px solid var(--line); border-radius:10px; resize:vertical;
+    font-size:16px; line-height:1.4; font-family:var(--font-body); background:var(--bg); color:var(--ink); -webkit-text-fill-color:var(--ink);
+  }
+  .modal textarea:focus{ outline:none; border-color:var(--accent); }
+  .journal-chips{ display:flex; flex-wrap:wrap; gap:8px; margin-bottom:8px; }
+  .journal-chips .archive-chip{ max-width:100%; white-space:normal; text-align:left; }
+  .journal-stat{ display:flex; align-items:center; gap:10px; padding:8px 0; font-size:14px; border-bottom:1px solid var(--line); }
+  .journal-stat:last-child{ border-bottom:none; }
+  .journal-stat .name{ flex:1; min-width:0; overflow-wrap:anywhere; }
+  .journal-stat .count{ font-family:var(--font-mono); font-size:12px; color:var(--ink-soft); flex-shrink:0; }
+  .journal-stats{ background:var(--bg); border:1px solid var(--line); border-radius:var(--radius); padding:12px 14px; }
+  .journal-pct{ font-family:var(--font-display); font-size:22px; margin-bottom:4px; }
+  .journal-pct span{ font-family:var(--font-body); font-size:13px; color:var(--ink-soft); }
+  .journal-card{ background:var(--paper); border:1px solid var(--line); border-radius:var(--radius); padding:16px; margin-bottom:18px; }
+  .journal-card.due{ border-color:var(--accent); background:var(--accent-soft); }
+  .journal-card h2{ font-family:var(--font-display); font-size:18px; font-weight:500; margin:0 0 4px; }
+  .journal-card p{ font-size:13px; line-height:1.5; color:var(--ink-soft); margin:0; }
+  .journal-card .modal-actions{ margin-top:14px; }
+  .journal-answer{ margin-bottom:16px; }
+  .journal-answer h3{ font-family:var(--font-body); font-size:13px; font-weight:500; color:var(--ink-soft); margin:0 0 4px; }
+  .journal-answer p{ font-size:15px; line-height:1.5; color:var(--ink); margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+
   /* ---- Bottom nav ---- */
   .bottom-dock{
     position:absolute; bottom:0; left:0; right:0; z-index:10; display:flex; flex-direction:column;
@@ -634,6 +662,10 @@
         <button class="btn-save" id="invite-send-btn">Send Invite</button>
       </div>
     </div>
+  </div>
+
+  <div class="modal-overlay" id="journal-overlay">
+    <div class="modal" id="journal-modal" role="dialog" aria-label="Habit Journal"></div>
   </div>
 
   <div class="modal-overlay" id="modal-overlay">
@@ -833,7 +865,8 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     selectedMonthlyMode: 'open', selectedMonthlyCount: 10, selectedMonthDays: [],
     selectedLogDate: null,
     trendsView: 'list', trendsHabitId: null, trendsMonth: null,
-    habitsView: 'active', archiveHabitId: null, archiveMonth: null
+    habitsView: 'active', archiveHabitId: null, archiveMonth: null,
+    dataLoaded: false, onHabitAdded: null
   };
 
   function pad(n){ return n < 10 ? '0'+n : ''+n; }
@@ -917,11 +950,13 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
 
   async function loadData(){
     if(!state.currentUser) return;
+    var ok = true;
     try{
       var res = await sb.from('habits').select('*').order('sort_order', { ascending: true });
+      if(res.error) ok = false;
       var rows = res.data || [];
       state.habits = rows.map(habitFromRow);
-    }catch(e){ console.error('load habits failed', e); state.habits = []; }
+    }catch(e){ console.error('load habits failed', e); state.habits = []; ok = false; }
 
     try{
       var crows = await fetchAllCompletions();
@@ -930,7 +965,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         if(!state.completions[row.date]) state.completions[row.date] = [];
         state.completions[row.date].push(row.habit_id);
       });
-    }catch(e){ console.error('load completions failed', e); state.completions = {}; }
+    }catch(e){ console.error('load completions failed', e); state.completions = {}; ok = false; }
+    // The Journal saves stats, so it must not run on a failed load.
+    state.dataLoaded = ok;
   }
 
   // Habit CRUD — relational, so each action is a targeted insert/update/
@@ -1728,7 +1765,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
 
   function habitsViewSegHtml(){
     return '<div class="seg-control habits-view-seg">'
-      + [['active','Active'],['archive','Archive'],['guide','Guide']].map(function(v){
+      + [['active','Active'],['archive','Archive'],['guide','Guide'],['journal','Journal']].map(function(v){
           return '<div class="seg-opt'+(state.habitsView===v[0]?' selected':'')+'" role="button" data-habits-view="'+v[0]+'">'+v[1]+'</div>';
         }).join('') + '</div>';
   }
@@ -1738,6 +1775,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         state.habitsView = btn.getAttribute('data-habits-view');
         state.archiveHabitId = null;
         state.archiveMonth = null;
+        journal.openId = null;
         renderHabits();
       });
     });
@@ -1969,8 +2007,497 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     bindHabitsViewSeg(el);
   }
 
+  // ---- Habit Journal ----
+  // A check-in every 2 weeks: look back at the last 14 days, then add or
+  // decline one new habit, alternating longevity and leisure. Data lives in
+  // journal_settings (one row per user) and journal_entries.
+  var JOURNAL_DAYS = 14;
+  var JOURNAL_MIN_GAP = 7; // never schedule the next review sooner than this
+  // Entries store the question text with each answer, so these can be
+  // reworded without changing past entries. `pick` offers habit names to tap.
+  var JOURNAL_QUESTIONS = [
+    { q: 'What went well?' },
+    { q: 'What got in the way?' },
+    { q: 'Which habit helped you most?', pick: true },
+    { q: 'What will you change in the next 2 weeks?' }
+  ];
+  // Habit ideas: [name (30 characters max), icon, frequency]
+  var DAILY = { type:'daily' }, WEEKLY = { type:'weekly' };
+  function timesAWeek(n){ return { type:'weekly', mode:'count', count:n }; }
+  var JOURNAL_TYPES = {
+    longevity: { label:'Longevity', article:'a longevity', blurb:'Something that helps you stay healthy for the long run.', ideas: [
+      ['Walk 30 Minutes','footprints',DAILY], ['Strength Training','dumbbell',timesAWeek(2)], ['Easy Cardio','heart-pulse',timesAWeek(3)],
+      ['Stretch 10 Minutes','person-standing',DAILY], ['Eat a Big Salad','salad',timesAWeek(4)], ['In Bed by 10:30','bed',DAILY],
+      ['Call a Friend','phone',WEEKLY] ] },
+    leisure: { label:'Leisure', article:'a leisure', blurb:'Something you do just because you enjoy it.', ideas: [
+      ['Read for Fun','book-open',DAILY], ['Play or Enjoy Music','music',timesAWeek(3)], ['Cook Something New','chef-hat',WEEKLY],
+      ['Time in Nature','trees',WEEKLY], ['Draw or Paint','palette',WEEKLY], ['Game Night','dices',WEEKLY],
+      ['Take Photos','camera',WEEKLY] ] }
+  };
+  function otherJournalType(t){ return t === 'longevity' ? 'leisure' : 'longevity'; }
+
+  // status: 'loading', 'ready', 'missing' (tables not created yet), 'error'
+  function emptyJournal(){ return { status:'loading', settings:null, entries:[], openId:null }; }
+  var journal = emptyJournal();
+  // Bumped on every save so a slower refresh can't put older data back.
+  var journalVersion = 0;
+  // The check-in on screen, or null. auto: it opened by itself.
+  var checkin = null;
+
+  function daysBetween(a, b){ return Math.round((new Date(b) - new Date(a)) / 86400000); }
+  function fmtLongDate(ds){
+    return new Date(ds+'T00:00:00').toLocaleDateString(undefined, { weekday:'long', month:'long', day:'numeric', year:'numeric' });
+  }
+  function fmtPeriod(e){ return fmtShortDate(e.period_start) + ' to ' + fmtShortDate(e.period_end); }
+
+  // The next review keeps its 2-week rhythm (so a Monday stays a Monday),
+  // skipping a date that lands too soon after a late or early check-in.
+  function nextReviewDate(scheduled, checkedInOn){
+    var next = scheduled;
+    while(daysBetween(checkedInOn, next) < JOURNAL_MIN_GAP) next = addDays(next, JOURNAL_DAYS);
+    return next;
+  }
+  // The 14 days before the review date. An early or very late check-in looks
+  // at the 14 days up to yesterday instead.
+  function reviewPeriod(scheduled, today){
+    var late = daysBetween(scheduled, today);
+    var end = addDays(late >= 0 && late <= JOURNAL_MIN_GAP ? scheduled : today, -1);
+    return { start: addDays(end, 1 - JOURNAL_DAYS), end: end };
+  }
+  function isReviewScheduled(){
+    return journal.status === 'ready' && journal.settings.next_date <= todayStr();
+  }
+  function isReviewDue(){
+    var snooze = journal.settings && journal.settings.snooze_until;
+    return isReviewScheduled() && !(snooze && snooze > todayStr());
+  }
+
+  // One habit's results inside a review period, by the same rules as Trends.
+  // Weekly and monthly goals count in the period their week or month ends.
+  function periodHabitStats(habit, start, end){
+    var trackStart = trackingStartDate(habit);
+    if(!trackStart || trackStart > end || (habit.endDate && habit.endDate < start)) return null;
+    var from = trackStart > start ? trackStart : start;
+    var to = habit.endDate && habit.endDate < end ? habit.endDate : end;
+    var byDay = hasSpecificSchedule(habit) || periodLength(habit) === 1;
+    var due = 0, done = 0, checkins = 0, d;
+    for(d = from; d <= to; d = addDays(d, 1)){
+      if(isDone(d, habit.id)) checkins++;
+      if(byDay && isDueOn(habit, d) && !isExcused(habit, d)){
+        due++;
+        if(isDone(d, habit.id)) done++;
+      }
+    }
+    if(!byDay){
+      for(d = start; d <= end; d = addDays(d, 1)){
+        var bounds = calendarPeriodBounds(habit, d);
+        if(bounds.end !== d) continue;
+        var outcome = periodOutcome(habit, bounds, trackStart);
+        if(outcome === 'met' || outcome === 'missed') due++;
+        if(outcome === 'met') done++;
+      }
+    }
+    return { name: habit.name, icon: habit.icon, color: habit.color, due: due, done: done, checkins: checkins,
+      unit: byDay ? 'day' : (periodLength(habit) === 7 ? 'week' : 'month') };
+  }
+  function periodStats(start, end){
+    var habits = state.habits.map(function(h){ return periodHabitStats(h, start, end); }).filter(Boolean);
+    return { habits: habits,
+      due: habits.reduce(function(n, h){ return n + h.due; }, 0),
+      done: habits.reduce(function(n, h){ return n + h.done; }, 0) };
+  }
+  function journalPct(stats){ return stats.due ? Math.round(stats.done / stats.due * 100) + '%' : null; }
+  function journalStatsHtml(stats){
+    var habits = stats.habits || [];
+    if(!habits.length) return '<div class="journal-stats"><div class="field-hint" style="margin:0;">No habits were tracked in these 2 weeks.</div></div>';
+    return '<div class="journal-stats">'
+      + (stats.due ? '<div class="journal-pct">'+journalPct(stats)+' <span>'+stats.done+' of '+stats.due+' goals hit</span></div>' : '')
+      + habits.map(function(h){
+          var count = h.due ? h.done+' of '+h.due+' '+h.unit+(h.due === 1 ? '' : 's') : h.checkins+(h.checkins === 1 ? ' check-in' : ' check-ins');
+          return '<div class="journal-stat"><span style="display:flex;color:'+h.color+';">'+iconSvg(h.icon,16)+'</span><span class="name">'+escapeHtml(h.name)+'</span><span class="count">'+count+'</span></div>';
+        }).join('') + '</div>';
+  }
+
+  // ---- Journal data ----
+  async function loadJournal(){
+    var user = state.currentUser, version = journalVersion;
+    if(!user) return;
+    var settings, entries;
+    try{
+      var res = await Promise.all([
+        sb.from('journal_settings').select('*').maybeSingle(),
+        sb.from('journal_entries').select('*').order('entry_date', { ascending: false })
+      ]);
+      var err = res[0].error || res[1].error;
+      if(err) throw err;
+      settings = res[0].data;
+      entries = res[1].data || [];
+      if(!settings){
+        // First time here: start 2 weeks from now. If another device got
+        // there first, keep its row and read it on the next refresh.
+        settings = { user_id: user.id, next_date: addDays(todayStr(), JOURNAL_DAYS), next_type: 'longevity', snooze_until: null };
+        var created = await sb.from('journal_settings').upsert(settings, { onConflict: 'user_id', ignoreDuplicates: true });
+        if(created.error) throw created.error;
+      }
+    }catch(e){
+      if(state.currentUser !== user || version !== journalVersion) return;
+      var missing = e && (e.code === 'PGRST205' || e.code === '42P01');
+      if(!missing) console.error('load journal failed', e);
+      // Keep showing what was loaded before if this was only a dropped connection.
+      if(missing || journal.status !== 'ready') journal.status = missing ? 'missing' : 'error';
+      return;
+    }
+    if(state.currentUser !== user || version !== journalVersion) return;
+    journal.status = 'ready';
+    journal.settings = settings;
+    journal.entries = entries;
+    // An entry was saved but the schedule didn't move (lost connection).
+    var last = entries[0];
+    if(last && last.entry_date >= settings.next_date) await saveJournalSettings(scheduleAfter(last.entry_date, last.new_habit && last.new_habit.type));
+  }
+  function scheduleAfter(entryDate, type){
+    return { next_date: nextReviewDate(journal.settings.next_date, entryDate),
+      next_type: otherJournalType(type || journal.settings.next_type), snooze_until: null };
+  }
+  async function saveJournalSettings(changes){
+    var next = Object.assign({}, journal.settings, changes, { user_id: state.currentUser.id });
+    journalVersion++;
+    var res = await sb.from('journal_settings').upsert(next, { onConflict: 'user_id' });
+    journalVersion++;
+    if(res.error){ console.error('save journal settings failed', res.error); return false; }
+    journal.settings = next;
+    return true;
+  }
+
+  // Unsent answers are kept on this device so closing the app mid check-in
+  // doesn't lose them.
+  function draftKey(){ return 'habittrax:journal-draft:' + state.currentUser.id; }
+  function readDraft(){ try{ return JSON.parse(window.localStorage.getItem(draftKey())) || {}; }catch(e){ return {}; } }
+  function writeDraft(){
+    try{ window.localStorage.setItem(draftKey(), JSON.stringify({ answers: checkin.answers, added: checkin.added })); }catch(e){}
+  }
+  function clearDraft(){ try{ window.localStorage.removeItem(draftKey()); }catch(e){} }
+
+  // ---- Check-in ----
+  function renderIfJournalShown(){
+    if(state.currentTab === 'habits' && state.habitsView === 'journal') renderHabits();
+  }
+  function closeJournalModal(){
+    checkin = null;
+    document.getElementById('journal-overlay').classList.remove('open');
+  }
+  function openJournalModal(html){
+    var el = document.getElementById('journal-modal');
+    el.innerHTML = html;
+    el.scrollTop = 0;
+    document.getElementById('journal-overlay').classList.add('open');
+    return el;
+  }
+  // Opens the check-in by itself when it's due and nothing else is open.
+  function maybePromptJournal(){
+    if(checkin && checkin.auto && !checkin.busy && !checkin.touched && !isReviewDue()) closeJournalModal(); // done on another device
+    if(!state.currentUser || !state.dataLoaded || !isReviewDue()) return;
+    if(document.querySelector('.modal-overlay.open')) return;
+    startCheckin(true);
+  }
+  function startCheckin(auto){
+    var today = todayStr(), period = reviewPeriod(journal.settings.next_date, today), draft = readDraft();
+    checkin = { auto: auto, today: today, period: period, stats: periodStats(period.start, period.end),
+      type: journal.settings.next_type, answers: draft.answers || [], added: draft.added || null, busy: false, touched: false };
+    renderCheckinQuestions();
+  }
+
+  function questionsHtml(questions, answers, habits){
+    return questions.map(function(item, i){
+      var chips = item.pick && habits.length ? '<div class="journal-chips">' + habits.map(function(h){
+        return '<button type="button" class="archive-chip" data-journal-pick="'+i+'" data-name="'+escapeHtml(h.name).replace(/"/g,'&quot;')+'">'
+          + '<span style="display:flex;color:'+h.color+';">'+iconSvg(h.icon,15)+'</span>'+escapeHtml(h.name)+'</button>';
+      }).join('') + '</div>' : '';
+      return '<label class="journal-q" for="journal-a'+i+'">'+escapeHtml(item.q)+'</label>' + chips
+        + '<textarea id="journal-a'+i+'" data-journal-answer="'+i+'" maxlength="2000">'+escapeHtml(answers[i] || '')+'</textarea>';
+    }).join('');
+  }
+  function bindQuestions(el, onChange){
+    el.querySelectorAll('[data-journal-answer]').forEach(function(box){
+      box.addEventListener('input', onChange);
+    });
+    el.querySelectorAll('[data-journal-pick]').forEach(function(btn){
+      btn.addEventListener('click', function(){
+        el.querySelector('#journal-a'+btn.getAttribute('data-journal-pick')).value = btn.getAttribute('data-name');
+        onChange();
+      });
+    });
+  }
+  function readAnswers(el){
+    return Array.prototype.map.call(el.querySelectorAll('[data-journal-answer]'), function(box){ return box.value.trim(); });
+  }
+  function showJournalError(msg){
+    var err = document.getElementById('journal-error');
+    if(!err) return;
+    err.textContent = msg;
+    err.classList.add('show');
+  }
+  // Leaving a due review puts it off a day; leaving an early one just closes.
+  function leaveButtonHtml(){
+    return '<button class="btn-cancel" id="journal-leave">'+(isReviewScheduled() ? 'Remind Me Tomorrow' : 'Cancel')+'</button>';
+  }
+  async function leaveCheckin(){
+    if(checkin.busy) return;
+    var snooze = isReviewScheduled();
+    closeJournalModal();
+    if(!snooze) return;
+    var until = addDays(todayStr(), 1);
+    // Hold it off on this device even if the save doesn't go through.
+    if(!(await saveJournalSettings({ snooze_until: until }))) journal.settings = Object.assign({}, journal.settings, { snooze_until: until });
+    renderIfJournalShown();
+  }
+
+  function renderCheckinQuestions(){
+    var el = openJournalModal('<div class="journal-modal-step">Step 1 of 2</div><h3>How Did the Past 2 Weeks Go?</h3>'
+      + '<p class="journal-sub">'+fmtShortDate(checkin.period.start)+' to '+fmtShortDate(checkin.period.end)+'</p>'
+      + journalStatsHtml(checkin.stats)
+      + questionsHtml(JOURNAL_QUESTIONS, checkin.answers, checkin.stats.habits)
+      + '<div class="field-error" id="journal-error" role="alert" style="margin-top:12px;"></div>'
+      + '<div class="modal-actions">'+leaveButtonHtml()+'<button class="btn-save" id="journal-next">Next</button></div>');
+    bindQuestions(el, function(){
+      checkin.touched = true;
+      checkin.answers = readAnswers(el);
+      writeDraft();
+    });
+    el.querySelector('#journal-leave').addEventListener('click', leaveCheckin);
+    el.querySelector('#journal-next').addEventListener('click', function(){
+      checkin.answers = readAnswers(el);
+      if(!checkin.answers.some(Boolean)){ showJournalError('Answer at least one question to continue.'); return; }
+      checkin.touched = true;
+      renderCheckinHabit();
+    });
+  }
+
+  function renderCheckinHabit(){
+    var type = JOURNAL_TYPES[checkin.type], html = '<div class="journal-modal-step">Step 2 of 2</div>';
+    if(checkin.added){
+      // Only seen if the habit was added but the entry hasn't been saved.
+      html += '<h3>Finish Your Check-In</h3><p class="journal-sub">You added '+escapeHtml(checkin.added.name)+'. Save to keep this check-in in your Journal.</p>';
+    } else {
+      var have = state.habits.map(function(h){ return h.name.toLowerCase(); });
+      html += '<h3>Add '+type.article+' habit?</h3><p class="journal-sub">'+type.blurb+' Tap an idea to set it up, or create your own.</p><div class="journal-chips">'
+        + type.ideas.map(function(idea, i){
+            if(have.indexOf(idea[0].toLowerCase()) !== -1) return '';
+            return '<button type="button" class="archive-chip" data-journal-idea="'+i+'"><span style="display:flex;color:var(--accent);">'+iconSvg(idea[1],15)+'</span>'+escapeHtml(idea[0])+'</button>';
+          }).join('') + '</div><button class="add-btn" id="journal-own">+ Create My Own</button>';
+    }
+    html += '<div class="field-error" id="journal-error" role="alert" style="margin-top:12px;"></div><div class="modal-actions"><button class="btn-cancel" id="journal-back">Back</button>'
+      + (checkin.added ? '<button class="btn-save" id="journal-finish">Save Check-In</button>' : '<button class="btn-cancel" id="journal-finish">Not This Time</button>')+'</div>';
+    var el = openJournalModal(html);
+    el.querySelector('#journal-back').addEventListener('click', function(){ if(!checkin.busy) renderCheckinQuestions(); });
+    el.querySelector('#journal-finish').addEventListener('click', saveCheckin);
+    function add(idea){
+      if(checkin.busy) return;
+      openModal();
+      if(idea) prefillHabitModal(idea);
+      state.onHabitAdded = function(habit){
+        if(!checkin) return;
+        checkin.added = { type: checkin.type, name: habit.name, icon: habit.icon, color: habit.color };
+        writeDraft();
+        renderCheckinHabit();
+        saveCheckin();
+      };
+    }
+    el.querySelectorAll('[data-journal-idea]').forEach(function(btn){
+      btn.addEventListener('click', function(){ add(type.ideas[btn.getAttribute('data-journal-idea')]); });
+    });
+    if(!checkin.added) el.querySelector('#journal-own').addEventListener('click', function(){ add(); });
+  }
+  function prefillHabitModal(idea){
+    document.getElementById('habit-name-input').value = idea[0];
+    state.selectedIcon = idea[1];
+    state.selectedFreqType = idea[2].type;
+    state.selectedWeeklyMode = idea[2].mode || 'open';
+    if(idea[2].count) state.selectedWeeklyCount = idea[2].count;
+    document.getElementById('emoji-preview').innerHTML = iconSvg(state.selectedIcon, 20);
+    buildIconGrid();
+    buildFreqSeg();
+    buildWeeklyDetail();
+  }
+
+  async function saveCheckin(){
+    if(!checkin || checkin.busy) return;
+    var c = checkin, btn = document.getElementById('journal-finish');
+    c.busy = true;
+    btn.disabled = true;
+    journalVersion++;
+    var res;
+    try{
+      res = await sb.from('journal_entries').insert({
+        user_id: state.currentUser.id, entry_date: c.today, period_start: c.period.start, period_end: c.period.end,
+        answers: JOURNAL_QUESTIONS.map(function(item, i){ return { q: item.q, a: c.answers[i] || '' }; }),
+        stats: c.stats, new_habit: c.added || { type: c.type, name: null }
+      }).select().single();
+    }catch(e){ res = { error: e }; }
+    journalVersion++;
+    c.busy = false;
+    if(checkin !== c) return; // signed out meanwhile
+    if(res.error){
+      btn.disabled = false;
+      showJournalError(res.error.code === '23505'
+        ? 'There is already a check-in for today, maybe from another device. You can edit it in Habits > Journal.'
+        : 'Could not save your check-in. Your answers are kept on this device. Check your connection and try again.');
+      return;
+    }
+    clearDraft();
+    journal.entries.unshift(res.data);
+    closeJournalModal();
+    // If this fails, loadJournal moves the schedule along next time.
+    if(!(await saveJournalSettings(scheduleAfter(c.today, c.type)))) journal.settings = Object.assign({}, journal.settings, scheduleAfter(c.today, c.type));
+    renderIfJournalShown();
+    showInfoToast('Check-in saved. Next review: ' + fmtLongDate(journal.settings.next_date) + '.');
+  }
+
+  // ---- Journal view (Habits > Journal) ----
+  function habitOutcomeText(entry){
+    var h = entry.new_habit || {}, label = JOURNAL_TYPES[h.type] ? JOURNAL_TYPES[h.type].label : 'New';
+    return h.name ? label+' habit added: '+h.name : label+' habit: not this time';
+  }
+  function renderJournal(el){
+    var top = habitsViewSegHtml() + '<div class="section-label">Habit Journal</div>';
+    if(journal.status !== 'ready'){
+      var isAdmin = ((state.currentUser && state.currentUser.email) || '').trim().toLowerCase() === ADMIN_EMAIL.trim().toLowerCase();
+      el.innerHTML = top + (journal.status === 'loading' ? '<div class="loading">Loading your journal…</div>'
+        : '<div class="empty"><div class="title">'+(journal.status === 'missing' ? 'Journal Isn\'t Set Up Yet' : 'Couldn\'t Load Your Journal')+'</div>'
+          + (journal.status !== 'missing' ? 'Check your connection and try again.'
+            : (isAdmin ? 'Run the Habit Journal database script in Supabase, then try again.' : 'It will show up here once it\'s ready.'))
+          + '<div style="margin-top:16px;"><button class="outline-btn" id="journal-retry">Try Again</button></div></div>');
+      bindHabitsViewSeg(el);
+      var retry = el.querySelector('#journal-retry');
+      if(retry) retry.addEventListener('click', async function(){
+        retry.disabled = true;
+        await loadJournal();
+        renderIfJournalShown();
+        maybePromptJournal();
+      });
+      return;
+    }
+    var entry = journal.entries.filter(function(e){ return e.id === journal.openId; })[0];
+    if(entry){ renderJournalEntry(el, entry); return; }
+
+    var s = journal.settings, today = todayStr(), due = isReviewScheduled(), days = daysBetween(today, s.next_date);
+    var doneToday = journal.entries.some(function(e){ return e.entry_date === today; });
+    var html = top + '<div class="journal-card'+(due ? ' due' : '')+'"><h2>'+(due ? 'Your Review Is Ready' : fmtLongDate(s.next_date))+'</h2>'
+      + '<p>'+(due ? (days === 0 ? 'It\'s due today. ' : 'It was due '+fmtLongDate(s.next_date)+'. ') : 'Your next review is in '+days+(days === 1 ? ' day' : ' days')+'. ')
+      + 'It will suggest '+JOURNAL_TYPES[s.next_type].article+' habit.</p>'
+      + '<div class="modal-actions"><button class="btn-cancel" id="journal-settings-btn">Change</button>'
+      + (doneToday ? '' : '<button class="'+(due ? 'btn-save' : 'btn-cancel')+'" id="journal-start">'+(due ? 'Start Review' : 'Check In Now')+'</button>')+'</div></div>';
+    html += '<div class="section-label">Past Check-Ins</div>';
+    if(!journal.entries.length) html += '<div class="empty" style="padding:24px 20px;">Your answers will be saved here after each review.</div>';
+    journal.entries.forEach(function(e){
+      var pct = journalPct(e.stats || {});
+      html += '<div class="trend-habit-row" role="button" tabindex="0" data-journal-entry="'+e.id+'"><div style="flex:1;min-width:0;"><div style="font-size:14px;font-weight:500;">'+fmtPeriod(e)+'</div>'
+        + '<div class="freq-badge">'+escapeHtml(habitOutcomeText(e))+'</div></div>'
+        + (pct ? '<div class="lifetime-pct" style="color:var(--teal);">'+pct+'</div>' : '')
+        + '<div class="chevron"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></div></div>';
+    });
+    el.innerHTML = html;
+    bindHabitsViewSeg(el);
+    el.querySelector('#journal-settings-btn').addEventListener('click', openJournalSettings);
+    var start = el.querySelector('#journal-start');
+    if(start) start.addEventListener('click', function(){
+      if(state.dataLoaded) startCheckin(false);
+      else showInfoToast('Your habits haven\'t loaded yet. Check your connection and try again.');
+    });
+    el.querySelectorAll('[data-journal-entry]').forEach(function(row){
+      function open(){ journal.openId = row.getAttribute('data-journal-entry'); renderHabits(); document.querySelector('main').scrollTop = 0; }
+      row.addEventListener('click', open);
+      row.addEventListener('keydown', function(e){ if(e.key === 'Enter') open(); });
+    });
+  }
+
+  function renderJournalEntry(el, entry){
+    var h = entry.new_habit || {};
+    el.innerHTML = habitsViewSegHtml()
+      + '<div class="cal-header"><button class="cal-back" id="journal-entry-back" aria-label="Back to Journal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>'
+      + '<div><div class="cal-month-label" style="text-align:left;">'+fmtPeriod(entry)+'</div><div class="freq-badge">Checked in '+fmtShortDate(entry.entry_date)+'</div></div></div>'
+      + '<div class="journal-card">' + (entry.answers || []).map(function(x){
+          return '<div class="journal-answer"><h3>'+escapeHtml(x.q)+'</h3><p>'+(x.a ? escapeHtml(x.a) : '<span style="color:var(--ink-faint);">No answer</span>')+'</p></div>';
+        }).join('')
+      + '<div class="journal-answer" style="margin:0;"><h3>New habit</h3><p style="display:flex;align-items:center;gap:8px;">'
+      + (h.name ? '<span style="display:flex;color:'+h.color+';">'+iconSvg(h.icon,18)+'</span>' : '')+'<span>'+escapeHtml(habitOutcomeText(entry))+'</span></p></div></div>'
+      + '<div class="section-label">Those 2 Weeks</div>' + journalStatsHtml(entry.stats || {})
+      + '<div class="archive-actions"><button class="outline-btn" id="journal-edit">Edit Answers</button><button class="outline-btn" id="journal-delete" style="color:var(--rust);">Delete</button></div>';
+    bindHabitsViewSeg(el);
+    el.querySelector('#journal-entry-back').addEventListener('click', function(){ journal.openId = null; renderHabits(); });
+    el.querySelector('#journal-edit').addEventListener('click', function(){ openEntryEditor(entry); });
+    el.querySelector('#journal-delete').addEventListener('click', async function(){
+      if(!window.confirm('Delete this check-in? This can\'t be undone. Any habit you added stays.')) return;
+      journalVersion++;
+      var res = await sb.from('journal_entries').delete().eq('id', entry.id);
+      journalVersion++;
+      if(res.error){ showInfoToast('Could not delete the check-in. Check your connection and try again.'); return; }
+      journal.entries = journal.entries.filter(function(e){ return e.id !== entry.id; });
+      journal.openId = null;
+      renderIfJournalShown();
+    });
+  }
+  function openEntryEditor(entry){
+    var answers = entry.answers || [];
+    var el = openJournalModal('<h3>Edit Check-In</h3><p class="journal-sub">'+fmtPeriod(entry)+'</p>'
+      + questionsHtml(answers, answers.map(function(x){ return x.a; }), [])
+      + '<div class="field-error" id="journal-error" role="alert" style="margin-top:12px;"></div>'
+      + '<div class="modal-actions"><button class="btn-cancel" id="journal-leave">Cancel</button><button class="btn-save" id="journal-save">Save Changes</button></div>');
+    el.querySelector('#journal-leave').addEventListener('click', closeJournalModal);
+    el.querySelector('#journal-save').addEventListener('click', async function(){
+      var btn = this, values = readAnswers(el);
+      var updated = answers.map(function(x, i){ return { q: x.q, a: values[i] }; });
+      btn.disabled = true;
+      journalVersion++;
+      var res = await sb.from('journal_entries').update({ answers: updated }).eq('id', entry.id);
+      journalVersion++;
+      btn.disabled = false;
+      if(res.error){ showJournalError('Could not save changes. Check your connection and try again.'); return; }
+      journal.entries = journal.entries.map(function(e){ return e.id === entry.id ? Object.assign({}, e, { answers: updated }) : e; });
+      closeJournalModal();
+      renderIfJournalShown();
+    });
+  }
+
+  function openJournalSettings(){
+    var s = journal.settings, type = s.next_type;
+    var el = openJournalModal('<h3>Journal Settings</h3><label for="journal-date">Next Review Date</label>'
+      + '<input type="date" id="journal-date" min="'+todayStr()+'" value="'+s.next_date+'" />'
+      + '<p class="field-hint">Reviews repeat every 2 weeks from this date. Pick today to open one now.</p>'
+      + '<label>Next New Habit</label><div class="seg-control">' + ['longevity','leisure'].map(function(t){
+          return '<div class="seg-opt" role="button" data-journal-type="'+t+'">'+JOURNAL_TYPES[t].label+'</div>';
+        }).join('') + '</div><p class="field-hint" style="margin-top:8px;">It switches between the two after each check-in.</p>'
+      + '<div class="field-error" id="journal-error" role="alert"></div>'
+      + '<div class="modal-actions"><button class="btn-cancel" id="journal-leave">Cancel</button><button class="btn-save" id="journal-save">Save</button></div>');
+    function paint(){
+      el.querySelectorAll('[data-journal-type]').forEach(function(o){ o.classList.toggle('selected', o.getAttribute('data-journal-type') === type); });
+    }
+    paint();
+    el.querySelectorAll('[data-journal-type]').forEach(function(o){
+      o.addEventListener('click', function(){ type = o.getAttribute('data-journal-type'); paint(); });
+    });
+    el.querySelector('#journal-leave').addEventListener('click', closeJournalModal);
+    el.querySelector('#journal-save').addEventListener('click', async function(){
+      var btn = this, date = el.querySelector('#journal-date').value, today = todayStr();
+      // An overdue date may stay as it is while only the type changes.
+      if(!date || (date < today && date !== s.next_date)){ showJournalError('Pick today or a later date.'); return; }
+      if(journal.entries.some(function(e){ return e.entry_date >= date; })){
+        showJournalError('You already checked in today. Pick a later date, or delete today\'s check-in first.');
+        return;
+      }
+      btn.disabled = true;
+      var ok = await saveJournalSettings({ next_date: date, next_type: type, snooze_until: date === s.next_date ? s.snooze_until : null });
+      btn.disabled = false;
+      if(!ok){ showJournalError('Could not save. Check your connection and try again.'); return; }
+      closeJournalModal();
+      renderIfJournalShown();
+      maybePromptJournal();
+    });
+  }
+
   function renderHabits(){
     var el = document.getElementById('screen-habits');
+    if(state.habitsView === 'journal'){ renderJournal(el); return; }
     if(state.habitsView === 'guide'){ renderGuide(el); return; }
     if(state.habitsView === 'archive'){ renderArchive(el); return; }
     var habits = activeHabits();
@@ -2373,6 +2900,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   function closeModal(){
     document.getElementById('modal-overlay').classList.remove('open');
     state.editingHabitId = null;
+    state.onHabitAdded = null;
   }
   function buildIconGrid(){
     var grid = document.getElementById('emoji-grid');
@@ -2534,7 +3062,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       endErr.scrollIntoView({ block:'center' });
       return;
     }
-    var nowArchived = false;
+    var nowArchived = false, onAdded = null;
     if(state.editingHabitId){
       var editing = state.habits.filter(function(h){ return h.id === state.editingHabitId; })[0];
       if(endDate && !(editing && editing.endDate === endDate)){
@@ -2564,11 +3092,12 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       }
     } else {
       var inserted = await dbInsertHabit({ name: name, icon: state.selectedIcon, color: state.selectedColor, frequency: frequency, startDate: startDate, holidays: holidays, endDate: endDate });
-      if(inserted) state.habits.push(inserted);
+      if(inserted){ state.habits.push(inserted); onAdded = state.onHabitAdded; }
     }
     closeModal();
     renderHabits(); renderTrends(); renderDayLog();
     if(nowArchived) showInfoToast(name + ' moved to Archive.');
+    if(onAdded) onAdded(inserted);
   }
 
   function switchTab(tab){
@@ -2581,7 +3110,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     document.body.classList.toggle('daylog-tab', tab==='daylog');
     document.getElementById('daylog-date-bar').classList.toggle('show', tab==='daylog');
     if(tab==='trends') renderTrends();
-    if(tab==='habits'){ state.habitsView = 'active'; renderHabits(); }
+    if(tab==='habits'){ state.habitsView = 'active'; journal.openId = null; renderHabits(); }
     if(tab==='daylog') renderDayLog();
   }
 
@@ -2677,15 +3206,20 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     renderHeader();
     var isAdmin = ((user.email || '').trim().toLowerCase() === ADMIN_EMAIL.trim().toLowerCase());
     document.getElementById('invite-btn').style.display = isAdmin ? 'flex' : 'none';
-    await loadData();
+    await Promise.all([loadData(), loadJournal()]);
     document.body.classList.add('daylog-tab');
     document.getElementById('daylog-date-bar').classList.add('show');
     renderDayLog();
+    renderIfJournalShown();
+    maybePromptJournal();
   }
   function showAuthScreen(){
     state.currentUser = null;
     state.habits = [];
     state.completions = {};
+    state.dataLoaded = false;
+    journal = emptyJournal();
+    closeJournalModal();
     document.getElementById('auth-screen').classList.add('show');
     document.getElementById('auth-password-step').style.display = 'block';
     document.getElementById('auth-email-step').style.display = 'none';
@@ -2971,10 +3505,11 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       if(!state.currentUser || refreshInFlight) return;
       refreshInFlight = true;
       try{
-        await loadData();
+        await Promise.all([loadData(), loadJournal()]);
         renderDayLog();
         if(state.currentTab === 'trends') renderTrends();
         if(state.currentTab === 'habits') renderHabits();
+        maybePromptJournal();
       } finally {
         refreshInFlight = false;
       }
