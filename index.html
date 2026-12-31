@@ -384,6 +384,20 @@
   .archive-dates{ font-family:var(--font-mono); font-size:12px; color:var(--ink-soft); margin:-4px 0 14px; }
   .archive-actions{ display:flex; gap:10px; margin-top:18px; }
   .archive-actions button{ flex:1; }
+  .guide-quote{
+    background:var(--accent-soft); border:1px solid var(--accent); border-radius:var(--radius);
+    padding:18px; margin-bottom:16px; text-align:center; font-family:var(--font-display); font-size:18px; line-height:1.45;
+  }
+  .guide-card{ background:var(--paper); border:1px solid var(--line); border-radius:var(--radius); padding:16px; margin-bottom:16px; }
+  .guide-card h2{ font-family:var(--font-display); font-size:16px; font-weight:500; margin:0 0 6px; }
+  .guide-card ol{ list-style:none; margin:0; padding:0; }
+  .guide-card li{ display:flex; align-items:center; gap:12px; padding:9px 0; font-size:15px; line-height:1.4; }
+  .guide-num{
+    width:26px; height:26px; border-radius:50%; flex-shrink:0; display:flex; align-items:center; justify-content:center;
+    font-family:var(--font-mono); font-size:12px; background:var(--teal-soft); color:var(--teal);
+  }
+  .guide-credit{ text-align:center; font-size:12px; color:var(--ink-soft); margin-bottom:16px; }
+  .guide-card.eliminate .guide-num{ background:var(--rust-soft); color:var(--rust); }
   .cal-dots{ display:flex; flex-wrap:wrap; justify-content:center; gap:2px; min-height:5px; max-width:30px; }
   .cal-dots span{ width:5px; height:5px; border-radius:50%; }
 
@@ -1708,7 +1722,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
 
   function habitsViewSegHtml(){
     return '<div class="seg-control habits-view-seg">'
-      + [['active','Active'],['archive','Archive']].map(function(v){
+      + [['active','Active'],['archive','Archive'],['guide','Guide']].map(function(v){
           return '<div class="seg-opt'+(state.habitsView===v[0]?' selected':'')+'" role="button" data-habits-view="'+v[0]+'">'+v[1]+'</div>';
         }).join('') + '</div>';
   }
@@ -1863,8 +1877,33 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     showInfoToast(restored.name + ' is active again.');
   }
 
+  // Reference text shown in Habits > Guide, in display order. To add more,
+  // append a { quote }, { title, items } or { credit } entry. Give a list
+  // tone: 'eliminate' for red numbers instead of green.
+  var GUIDE_SECTIONS = [
+    { quote: 'The Holy Grail of Habit Change is a thousand SMALL IMPROVEMENTS with never stopping!' },
+    { title: 'The 4 Laws of Building Positive Habits',
+      items: ['Make it Visible and Obvious', 'Make it Attractive', 'Make it Easy', 'Make it Satisfying'] },
+    { title: 'The 4 Laws of Eliminating Negative Behaviors', tone: 'eliminate',
+      items: ['Make it Invisible', 'Make it Unattractive', 'Make it Difficult', 'Make it Unsatisfying'] },
+    { credit: 'Adapted from Atomic Habits by James Clear' }
+  ];
+  function renderGuide(el){
+    el.innerHTML = habitsViewSegHtml() + '<div class="section-label">Habit Guide</div>'
+      + GUIDE_SECTIONS.map(function(s){
+          if(s.quote) return '<div class="guide-quote">'+escapeHtml(s.quote)+'</div>';
+          if(s.credit) return '<div class="guide-credit">'+escapeHtml(s.credit)+'</div>';
+          return '<div class="guide-card'+(s.tone ? ' '+s.tone : '')+'"><h2>'+escapeHtml(s.title)+'</h2><ol>'
+            + s.items.map(function(item, i){
+                return '<li><span class="guide-num">'+(i+1)+'</span>'+escapeHtml(item)+'</li>';
+              }).join('') + '</ol></div>';
+        }).join('');
+    bindHabitsViewSeg(el);
+  }
+
   function renderHabits(){
     var el = document.getElementById('screen-habits');
+    if(state.habitsView === 'guide'){ renderGuide(el); return; }
     if(state.habitsView === 'archive'){ renderArchive(el); return; }
     var habits = activeHabits();
     var html = habitsViewSegHtml() + '<div class="section-label">Habits</div>';

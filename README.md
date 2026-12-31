@@ -25,6 +25,7 @@ A single-file, mobile-first habit tracker with a dark, colorful UI, email + pass
   - Stats stop at the End Date.
   - A final week or month cut short by the End Date counts if the goal was met, and is left out if it wasn't.
   - **Restore Habit** clears the End Date. The days in between don't count as missed.
+- **Guide** (Habits tab → Guide): read-only reference notes on building good habits and eliminating bad ones. To add more, edit `GUIDE_SECTIONS` in `index.html`.
 - **Calendar-aligned trends**: weekly and monthly targets reset on real calendar boundaries (every Monday, every 1st of the month), not a rolling window. The historical % reflects only fully completed periods, and the "this week/month" card always shows current progress.
 - **Weeks start on Monday** throughout.
 - **Sign-in**: email + password, with a one-time email code for first-time sign-in and forgotten passwords. "Stay logged in" is on by default. The last-used email is remembered on each device.
