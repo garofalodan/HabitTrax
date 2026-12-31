@@ -388,6 +388,7 @@
     background:var(--accent-soft); border:1px solid var(--accent); border-radius:var(--radius);
     padding:18px; margin-bottom:16px; text-align:center; font-family:var(--font-display); font-size:18px; line-height:1.45;
   }
+  .guide-quote.tip{ background:var(--gold-soft); border-color:var(--gold); text-wrap:balance; }
   .guide-card{ background:var(--paper); border:1px solid var(--line); border-radius:var(--radius); padding:16px; margin-bottom:16px; }
   .guide-card h2{ font-family:var(--font-display); font-size:16px; font-weight:500; margin:0 0 6px; }
   .guide-card p{ margin:0 0 10px; font-size:15px; line-height:1.5; }
@@ -1927,6 +1928,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   // for dots instead of numbers. An item is a string, or { text, methods }
   // to show sub-bullets under it. Optional text: [paragraphs] go above the list.
   var GUIDE_SECTIONS = [
+    { quote: "It is fine to start small and then build out a more robust habit over a phased approach. For example, eliminate sweets one day per week and then build towards 6 days per week.", tone: 'tip' },
     { quote: 'The Holy Grail of Habit Change is a thousand SMALL IMPROVEMENTS with never stopping!' },
     { title: 'The 4 Laws of Building Positive Habits',
       items: [
@@ -1993,7 +1995,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   function renderGuide(el){
     el.innerHTML = habitsViewSegHtml() + '<div class="section-label">Habit Guide</div>'
       + GUIDE_SECTIONS.map(function(s){
-          if(s.quote) return '<div class="guide-quote">'+escapeHtml(s.quote)+'</div>';
+          if(s.quote) return '<div class="guide-quote'+(s.tone ? ' '+s.tone : '')+'">'+escapeHtml(s.quote)+'</div>';
           if(s.credit) return '<div class="guide-credit">'+escapeHtml(s.credit)+'</div>';
           return '<div class="guide-card'+(s.tone ? ' '+s.tone : '')+'"><h2>'+escapeHtml(s.title)+'</h2>'
             + (s.text || []).map(function(t){ return '<p>'+escapeHtml(t)+'</p>'; }).join('') + '<ol>'
