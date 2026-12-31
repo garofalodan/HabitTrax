@@ -390,6 +390,7 @@
   }
   .guide-card{ background:var(--paper); border:1px solid var(--line); border-radius:var(--radius); padding:16px; margin-bottom:16px; }
   .guide-card h2{ font-family:var(--font-display); font-size:16px; font-weight:500; margin:0 0 6px; }
+  .guide-card p{ margin:0 0 10px; font-size:15px; line-height:1.5; }
   .guide-card ol{ list-style:none; margin:0; padding:0; }
   .guide-card li{ display:flex; align-items:center; gap:12px; padding:9px 0; font-size:15px; line-height:1.4; }
   .guide-card li:has(ul){ align-items:flex-start; }
@@ -1886,7 +1887,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   // append a { quote }, { title, items } or { credit } entry. Give a list
   // tone: 'eliminate' for red numbers instead of green, or bullets: true
   // for dots instead of numbers. An item is a string, or { text, methods }
-  // to show sub-bullets under it.
+  // to show sub-bullets under it. Optional text: [paragraphs] go above the list.
   var GUIDE_SECTIONS = [
     { quote: 'The Holy Grail of Habit Change is a thousand SMALL IMPROVEMENTS with never stopping!' },
     { title: 'The 4 Laws of Building Positive Habits',
@@ -1931,6 +1932,13 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       ] },
     { credit: 'Adapted from Atomic Habits by James Clear' },
     { quote: 'The Golden Rule of Habit Change: keep the same cue and the same reward, but change the routine!' },
+    { title: 'How the Golden Rule Works', bullets: true,
+      text: [
+        "You can't simply erase a bad habit, but you can replace it. The cue will keep showing up and you'll still want the reward, so give yourself a better way to get it.",
+        'Example: You reach for a snack every afternoon at 3.'
+      ],
+      items: ['Cue: the mid-afternoon slump', 'Old routine: eat a cookie',
+        'New routine: take a short walk with a friend', 'Reward: a break and a lift in energy'] },
     { title: 'The Habit Loop', bullets: true,
       items: ['Cue: the trigger that starts the habit', 'Routine: the behavior itself', 'Reward: what you get from it',
         'Craving: wanting the reward is what keeps the loop going'] },
@@ -1949,7 +1957,8 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       + GUIDE_SECTIONS.map(function(s){
           if(s.quote) return '<div class="guide-quote">'+escapeHtml(s.quote)+'</div>';
           if(s.credit) return '<div class="guide-credit">'+escapeHtml(s.credit)+'</div>';
-          return '<div class="guide-card'+(s.tone ? ' '+s.tone : '')+'"><h2>'+escapeHtml(s.title)+'</h2><ol>'
+          return '<div class="guide-card'+(s.tone ? ' '+s.tone : '')+'"><h2>'+escapeHtml(s.title)+'</h2>'
+            + (s.text || []).map(function(t){ return '<p>'+escapeHtml(t)+'</p>'; }).join('') + '<ol>'
             + s.items.map(function(item, i){
                 return '<li>'+(s.bullets ? '<span class="guide-dot"></span>' : '<span class="guide-num">'+(i+1)+'</span>')
                   + (item.methods
