@@ -392,6 +392,10 @@
   .guide-card h2{ font-family:var(--font-display); font-size:16px; font-weight:500; margin:0 0 6px; }
   .guide-card ol{ list-style:none; margin:0; padding:0; }
   .guide-card li{ display:flex; align-items:center; gap:12px; padding:9px 0; font-size:15px; line-height:1.4; }
+  .guide-card li:has(ul){ align-items:flex-start; }
+  .guide-card li:has(ul) > div{ padding-top:2px; }
+  .guide-card ul{ margin:4px 0 0; padding:0 0 0 16px; list-style:disc; }
+  .guide-card ul li{ display:list-item; padding:3px 0; font-size:13px; color:var(--ink-soft); }
   .guide-num{
     width:26px; height:26px; border-radius:50%; flex-shrink:0; display:flex; align-items:center; justify-content:center;
     font-family:var(--font-mono); font-size:12px; background:var(--teal-soft); color:var(--teal);
@@ -1881,13 +1885,50 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   // Reference text shown in Habits > Guide, in display order. To add more,
   // append a { quote }, { title, items } or { credit } entry. Give a list
   // tone: 'eliminate' for red numbers instead of green, or bullets: true
-  // for dots instead of numbers.
+  // for dots instead of numbers. An item is a string, or { text, methods }
+  // to show sub-bullets under it.
   var GUIDE_SECTIONS = [
     { quote: 'The Holy Grail of Habit Change is a thousand SMALL IMPROVEMENTS with never stopping!' },
     { title: 'The 4 Laws of Building Positive Habits',
-      items: ['Make it Visible and Obvious', 'Make it Attractive', 'Make it Easy', 'Make it Satisfying'] },
+      items: [
+        { text: 'Make it Visible and Obvious', methods: [
+          'Design your environment: put the cue in plain sight, like a book on your pillow',
+          'Habit stacking: "After (current habit), I will (new habit)"',
+          'Set a time and place: "I will (habit) at (time) in (place)"'
+        ] },
+        { text: 'Make it Attractive', methods: [
+          'Temptation bundling: pair it with something you enjoy, like a favorite podcast on walks',
+          'Join a group where the habit is normal',
+          'Motivation ritual: do something you enjoy right before a hard habit'
+        ] },
+        { text: 'Make it Easy', methods: [
+          'Two-Minute Rule: start with a version that takes two minutes or less',
+          'Reduce friction: cut the steps between you and the habit',
+          'Prepare ahead: set out gym clothes the night before'
+        ] },
+        { text: 'Make it Satisfying', methods: [
+          'Reinforcement: give yourself a small reward right away',
+          'Habit tracker: keep your streak going',
+          'Never miss twice: if you slip, get back to it the next time'
+        ] }
+      ] },
     { title: 'The 4 Laws of Eliminating Negative Behaviors', tone: 'eliminate',
-      items: ['Make it Invisible', 'Make it Unattractive', 'Make it Difficult', 'Make it Unsatisfying'] },
+      items: [
+        { text: 'Make it Invisible', methods: [
+          'Reduce exposure: remove the cue, like keeping junk food out of the house'
+        ] },
+        { text: 'Make it Unattractive', methods: [
+          'Reframe your mindset: focus on what you gain by quitting'
+        ] },
+        { text: 'Make it Difficult', methods: [
+          'Increase friction: add steps, like unplugging the TV after each use',
+          'Commitment device: lock in the good choice ahead of time, like setting up a website blocker'
+        ] },
+        { text: 'Make it Unsatisfying', methods: [
+          'Accountability partner: ask someone to watch your progress',
+          'Habit contract: agree on a cost for slipping, like paying a friend $10'
+        ] }
+      ] },
     { credit: 'Adapted from Atomic Habits by James Clear' },
     { quote: 'The Golden Rule of Habit Change: keep the same cue and the same reward, but change the routine!' },
     { title: 'The Habit Loop', bullets: true,
@@ -1910,7 +1951,10 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
           if(s.credit) return '<div class="guide-credit">'+escapeHtml(s.credit)+'</div>';
           return '<div class="guide-card'+(s.tone ? ' '+s.tone : '')+'"><h2>'+escapeHtml(s.title)+'</h2><ol>'
             + s.items.map(function(item, i){
-                return '<li>'+(s.bullets ? '<span class="guide-dot"></span>' : '<span class="guide-num">'+(i+1)+'</span>')+escapeHtml(item)+'</li>';
+                return '<li>'+(s.bullets ? '<span class="guide-dot"></span>' : '<span class="guide-num">'+(i+1)+'</span>')
+                  + (item.methods
+                    ? '<div>'+escapeHtml(item.text)+'<ul>'+item.methods.map(function(m){ return '<li>'+escapeHtml(m)+'</li>'; }).join('')+'</ul></div>'
+                    : escapeHtml(item)) + '</li>';
               }).join('') + '</ol></div>';
         }).join('');
     bindHabitsViewSeg(el);
